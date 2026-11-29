@@ -50,7 +50,7 @@ make test-frontend # Frontend only (Vitest)
 - Log daily weight and calories independently
 - Set weight goals
 - Set daily calorie targets
-- Dashboard with a daily budget that keeps your calorie target, aiming at an average over 1 to 5 weeks, 
+- Dashboard with recommended calories: a day over your target is paid back by the days under it, within a goal
 - Calendar with week and month summaries, weight pace, TDEE estimate and goal projection
 - TDEE estimation via linear regression on logged weight and calorie data
 - Weight history chart
@@ -105,7 +105,7 @@ Imports calories and weight from your FatSecret diary into the daily logs.
 3. Set `FATSECRET_CONSUMER_KEY` and `FATSECRET_CONSUMER_SECRET`. With Docker, put them in a `.env` file next to the compose file (git-ignored). Then restart the app.
 4. Open Settings > Integrations > **Connect** and approve. If FatSecret can't send you back to the app, use the code instead.
 
-It imports the current week, the 3 before and the 2 after, every 12 hours and with **Sync now**. `Logged` day are not overwritten `Planned` and `Logged Ahead` days are.
+It imports the current week, the 3 before and the 2 after, every 12 hours and with **Sync now**. `Logged` day are not overwritten `Recommended` and `Logged Ahead` days are.
 
 Good to know:
 

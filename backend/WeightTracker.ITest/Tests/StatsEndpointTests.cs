@@ -3,13 +3,13 @@ using Microsoft.AspNetCore.Mvc.Testing;
 
 namespace WeightTracker.ITest.Tests;
 
-/// <summary>Section 3.11 of the redesign plan, end to end: fixture imported through the API, stats read back.</summary>
+/// <summary>The fixture, end to end: fixture imported through the API, stats read back.</summary>
 public abstract class StatsEndpointTestsBase
 {
     protected abstract WebApplicationFactory<Program> Factory { get; }
     private const string Today = "2026-11-24";
 
-    private async Task<HttpClient> LoadFixtureAsync(int? averagingWeeks = null, bool todayLogged = false)
+    private async Task<HttpClient> LoadFixtureAsync(bool todayLogged = false)
     {
         var client = Factory.CreateClient();
         using (var scope = Factory.Services.CreateScope())
@@ -18,13 +18,8 @@ public abstract class StatsEndpointTestsBase
         var json = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Fixtures", "fixture.json"));
         var response = await client.PostAsync("/api/data/import", new StringContent(json, System.Text.Encoding.UTF8, "application/json"));
         response.EnsureSuccessStatusCode();
-        // 3.11 is the state before today is logged (the fixture has 1240 for it).
+        // Most figures are of the state before today is logged (the fixture has 1240 for it).
         if (!todayLogged) (await client.DeleteAsync($"/api/daily-logs/{Today}")).EnsureSuccessStatusCode();
-        if (averagingWeeks is not null)
-        {
-            var r = await client.PutAsJsonAsync("/api/settings", new { heightCm = 178, preferredUnit = "kg", averagingWeeks });
-            r.EnsureSuccessStatusCode();
-        }
         return client;
     }
 
@@ -35,38 +30,33 @@ public abstract class StatsEndpointTestsBase
         return JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement;
     }
 
-    [Theory]
-    [InlineData(1, 1877)]
-    [InlineData(2, 1881)]
-    [InlineData(3, 1786)]
-    [InlineData(4, 1605)]
-    [InlineData(5, 1483)]
-    public async Task Dashboard_TodaysBudget_FollowsAveragingWindow(int window, int expected)
+    [Fact]
+    public async Task Dashboard_TodayAndWhatIsOwed()
     {
-        var client = await LoadFixtureAsync(window);
+        var client = await LoadFixtureAsync();
         var d = await Get(client, $"/api/stats/dashboard?today={Today}");
-        Assert.Equal(expected, d.GetProperty("budget").GetProperty("todayBudget").GetInt32());
-        Assert.Equal(window, d.GetProperty("averagingWeeks").GetInt32());
+
+        var day = d.GetProperty("day");
+        Assert.Equal(JsonValueKind.Null, day.GetProperty("eaten").ValueKind);
+        Assert.Equal((1850, 1513), (day.GetProperty("target").GetInt32(), day.GetProperty("recommended").GetInt32()));
+
+        var owed = d.GetProperty("payingBack");
+        Assert.Equal((2361, 12, 0), (owed.GetProperty("owed").GetInt32(), owed.GetProperty("owedDays").GetInt32(), owed.GetProperty("spare").GetInt32()));
+        var next = owed.GetProperty("next");
+        Assert.Equal(("2026-11-21", 162), (next.GetProperty("date").GetString(), next.GetProperty("over").GetInt32() - next.GetProperty("paidBack").GetInt32()));
+
+        Assert.Equal(5085, d.GetProperty("deficits").GetProperty("weekly").GetProperty("expectedKcal").GetInt32());
     }
 
     [Fact]
-    public async Task BudgetByWindow_ReturnsTodaysBudgetForEachWindow()
+    public async Task TheMinimumSetting_BoundsTheRecommendations()
     {
         var client = await LoadFixtureAsync();
-        var r = await Get(client, $"/api/stats/budget-by-window?today={Today}");
-        Assert.Equal(new[] { 1877, 1881, 1786, 1605, 1483 }, r.EnumerateArray().Select(x => x.GetProperty("perDay").GetInt32()).ToArray());
-    }
-
-    [Fact]
-    public async Task ADayNobodyLoggedThisWeek_IsLeftOutOfTheExpectedFigures()
-    {
-        var client = await LoadFixtureAsync();
-        (await client.DeleteAsync("/api/daily-logs/2026-11-23")).EnsureSuccessStatusCode();
-        var b = (await Get(client, $"/api/stats/dashboard?today={Today}")).GetProperty("budget");
-        var days = b.GetProperty("days").EnumerateArray().Select(d => d.GetProperty("kcal").GetInt32()).ToList();
-        Assert.Equal(6, days.Count);
-        Assert.Equal((int)Math.Round(days.Average(), MidpointRounding.AwayFromZero), b.GetProperty("expectedAverage").GetInt32());
-        Assert.Equal(6 * 2350 - days.Sum(), b.GetProperty("expectedDeficitKcal").GetInt32());
+        (await client.PutAsJsonAsync("/api/settings", new { heightCm = 178, preferredUnit = "kg", minimumKcal = 1700 })).EnsureSuccessStatusCode();
+        var d = await Get(client, $"/api/stats/dashboard?today={Today}");
+        Assert.Equal(1700, d.GetProperty("day").GetProperty("recommended").GetInt32());
+        var r = await client.PutAsJsonAsync("/api/settings", new { heightCm = 178, preferredUnit = "kg", minimumKcal = -1 });
+        Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
     }
 
     [Fact]
@@ -80,33 +70,43 @@ public abstract class StatsEndpointTestsBase
         var days = w.GetProperty("days").EnumerateArray().ToList();
         Assert.Equal(7, days.Count);
         Assert.Equal(1689, days[0].GetProperty("calories").GetInt32());
-        Assert.Equal("under", days[0].GetProperty("status").GetString());
+        Assert.Equal(JsonValueKind.Null, days[0].GetProperty("recommended").ValueKind);   // a past day
+        Assert.Equal(1513, days[1].GetProperty("recommended").GetInt32());
         Assert.Equal("dinner out", days[2].GetProperty("notes").GetString());
         Assert.True(days[2].GetProperty("isCheatDay").GetBoolean());
         Assert.Equal(1850, days[2].GetProperty("calorieTarget").GetInt32());   // the plain target, the sheet toggles cheat itself
         Assert.Equal(2350, days[2].GetProperty("tdee").GetInt32());
+        Assert.InRange(days[2].GetProperty("recommended").GetInt32(), 1500, 1849);   // as a plain day
         Assert.Equal(83.8, days[6].GetProperty("lastWeightKg").GetDouble());
-        Assert.Equal(days[1].GetProperty("planned").GetInt32(), w.GetProperty("thisWeek").GetProperty("todayBudget").GetDouble(), 0.5);
-        Assert.Equal(5, w.GetProperty("thisWeek").GetProperty("otherDays").GetInt32());
 
-        // Another week has no pool to share, and a day far in the future still knows the last weight.
+        // Every logged day of the goal, so the sheet can work out what a value pays.
+        var ledger = w.GetProperty("ledger").EnumerateArray().ToList();
+        Assert.Equal("2026-09-10", ledger[0].GetProperty("date").GetString());
+        Assert.Equal("2026-11-23", ledger[^1].GetProperty("date").GetString());
+        Assert.Equal(2361, ledger.Sum(x => x.GetProperty("calories").GetInt32() - x.GetProperty("target").GetInt32()));
+
+        // A day far in the future still knows the last weight.
         var later = await Get(client, $"/api/stats/log-week?date=2028-01-01&today={Today}");
-        Assert.Equal(JsonValueKind.Null, later.GetProperty("thisWeek").ValueKind);
         Assert.Equal(83.8, later.GetProperty("days")[0].GetProperty("lastWeightKg").GetDouble());
     }
 
     [Fact]
-    public async Task ThePool_DoesNotDependOnWhatIsEatenToday()
+    public async Task Week_Summary()
     {
         var client = await LoadFixtureAsync();
-        async Task<double> Pool(int kcal)
-        {
-            await client.PutAsJsonAsync($"/api/daily-logs/{Today}?today={Today}", new { date = Today, caloriesKcal = kcal });
-            return (await Get(client, $"/api/stats/log-week?date={Today}&today={Today}")).GetProperty("thisWeek").GetProperty("pool").GetDouble();
-        }
-        Assert.Equal(await Pool(1240), await Pool(2400), 6);
-        // 2400 eaten leaves 1777 for each of the five other days (PLAN.md 3.11).
-        Assert.Equal(1777, (int)Math.Round((await Pool(2400) - 2400) / 5.0));
+        var w = await Get(client, $"/api/stats/week/2026-11-18?today={Today}");
+        Assert.Equal(("2026-11-16", 47), (w.GetProperty("monday").GetString(), w.GetProperty("isoWeek").GetInt32()));
+        var f = w.GetProperty("figures");
+        Assert.Equal((1847, "under"), (f.GetProperty("avgCalories").GetInt32(), f.GetProperty("status").GetString()));
+        Assert.Equal(f.GetProperty("totalCalories").GetInt32() - f.GetProperty("totalTarget").GetInt32(), f.GetProperty("gap").GetInt32());
+        var saving = f.GetProperty("saving");
+        Assert.Equal((404, 2), (saving.GetProperty("owed").GetInt32(), saving.GetProperty("owedDays").GetInt32()));
+        var days = w.GetProperty("days").EnumerateArray().ToList();
+        Assert.Equal(7, days.Count);
+        Assert.Equal("over", days[4].GetProperty("status").GetString());
+        Assert.Equal(242, days[4].GetProperty("owed").GetInt32());
+        Assert.Equal(Today, w.GetProperty("lastDate").GetString());
+        Assert.Equal(1, w.GetProperty("goals").GetArrayLength());
     }
 
     [Fact]
@@ -144,10 +144,6 @@ public abstract class StatsEndpointTestsBase
     {
         var client = await LoadFixtureAsync();
         var d = await Get(client, $"/api/stats/dashboard?today={Today}");
-
-        var budget = d.GetProperty("budget");
-        Assert.Equal(1854, budget.GetProperty("expectedAverage").GetInt32());
-        Assert.Equal(3475, budget.GetProperty("expectedDeficitKcal").GetInt32());
 
         var streak = d.GetProperty("streak");
         Assert.Equal(9, streak.GetProperty("days").GetInt32());
@@ -189,10 +185,9 @@ public abstract class StatsEndpointTestsBase
         var client = await LoadFixtureAsync(todayLogged: true);
         var d = await Get(client, $"/api/stats/dashboard?today={Today}");
 
-        var b = d.GetProperty("budget");
-        Assert.Equal((1881, 641, 2009), (b.GetProperty("todayBudget").GetInt32(), b.GetProperty("todayLeft").GetInt32(), b.GetProperty("perDay").GetInt32()));
-        Assert.Equal(1465, b.GetProperty("averageSoFar").GetInt32());
-        Assert.Equal((int)Math.Round((1689 + 1240 + 5 * 2009) / 7.0), b.GetProperty("expectedAverage").GetInt32());
+        var tile = d.GetProperty("day");
+        Assert.Equal((1240, 1513), (tile.GetProperty("eaten").GetInt32(), tile.GetProperty("recommended").GetInt32()));   // as before logging
+        Assert.Equal(1751, d.GetProperty("payingBack").GetProperty("owed").GetInt32());
 
         var weekly = d.GetProperty("deficits").GetProperty("weekly");
         Assert.Equal((1771, 2), (weekly.GetProperty("kcal").GetInt32(), weekly.GetProperty("loggedDays").GetInt32()));
@@ -214,7 +209,7 @@ public abstract class StatsEndpointTestsBase
         var c = await Get(client, $"/api/stats/calendar?from=2026-09-28&to=2026-11-30&today={Today}");
 
         var weeks = c.GetProperty("weeks").EnumerateArray().ToDictionary(w => w.GetProperty("monday").GetString()!);
-        Assert.Equal("over", weeks["2026-09-28"].GetProperty("figures").GetProperty("status").GetString());
+        Assert.Equal("under", weeks["2026-11-16"].GetProperty("figures").GetProperty("status").GetString());
 
         var w47 = weeks["2026-11-16"].GetProperty("figures");
         Assert.Equal(1847, w47.GetProperty("avgCalories").GetInt32());
@@ -223,9 +218,13 @@ public abstract class StatsEndpointTestsBase
         Assert.Equal(-0.98, Math.Round(w47.GetProperty("weightChangeKg").GetDouble(), 2));
 
         var days = c.GetProperty("days").EnumerateArray().ToDictionary(x => x.GetProperty("date").GetString()!);
-        Assert.Equal("balanced", days["2026-11-20"].GetProperty("status").GetString());
-        Assert.Equal("over", days["2026-11-14"].GetProperty("status").GetString());
-        Assert.Equal(1881, days[Today].GetProperty("planned").GetInt32());
+        Assert.Equal("over", days["2026-11-20"].GetProperty("status").GetString());
+        Assert.Equal("balanced", days["2026-11-14"].GetProperty("status").GetString());
+        Assert.Equal(1513, days[Today].GetProperty("recommended").GetInt32());
+        Assert.Equal(1850, days["2026-10-15"].GetProperty("target").GetInt32());
+        Assert.Equal(1950, days["2026-10-15"].GetProperty("previousTarget").GetInt32());
+        var goal = c.GetProperty("goals")[0];
+        Assert.Equal((1, "2026-09-10", "2027-02-12"), (goal.GetProperty("number").GetInt32(), goal.GetProperty("start").GetString(), goal.GetProperty("goalDate").GetString()));
         Assert.Equal(JsonValueKind.Null, days["2026-11-25"].GetProperty("calories").ValueKind);
     }
 
@@ -242,24 +241,20 @@ public abstract class StatsEndpointTestsBase
     }
 
     [Fact]
-    public async Task Calendar_PlansTheFollowingWeeks_AsFarAsTheWindowReaches()
+    public async Task DaysLoggedAhead_CountAtOnce()
     {
-        var two = await Get(await LoadFixtureAsync(2), $"/api/stats/calendar?from=2026-11-30&to=2026-12-13&today={Today}");
-        var days = two.GetProperty("days").EnumerateArray().ToDictionary(x => x.GetProperty("date").GetString()!);
-        Assert.InRange(days["2026-12-03"].GetProperty("planned").GetInt32(), 1845, 1847);   // next week: planned
-        Assert.Equal(JsonValueKind.Null, days["2026-12-08"].GetProperty("planned").ValueKind);   // two weeks ahead: not
-
-        var one = await Get(await LoadFixtureAsync(1), $"/api/stats/calendar?from=2026-11-30&to=2026-12-06&today={Today}");
-        Assert.All(one.GetProperty("days").EnumerateArray(), d => Assert.Equal(JsonValueKind.Null, d.GetProperty("planned").ValueKind));
-    }
-
-    [Fact]
-    public async Task Calendar_WeekStatus_DependsOnWindow()
-    {
-        var client = await LoadFixtureAsync(3);
-        var c = await Get(client, $"/api/stats/calendar?from=2026-09-28&to=2026-10-04&today={Today}");
-        var w40 = c.GetProperty("weeks")[0].GetProperty("figures");
-        Assert.Equal("balanced", w40.GetProperty("status").GetString());
+        var client = await LoadFixtureAsync();
+        await client.PutAsJsonAsync($"/api/daily-logs/2026-11-28?today={Today}", new { date = "2026-11-28", caloriesKcal = 4000 });
+        var d = await Get(client, $"/api/stats/dashboard?today={Today}");
+        Assert.Equal(2361 + 2150, d.GetProperty("payingBack").GetProperty("owed").GetInt32());
+        Assert.Equal((0, "2026-11-28"), (d.GetProperty("streak").GetProperty("days").GetInt32(), d.GetProperty("streak").GetProperty("blockedBy").GetString()));
+        var c = await Get(client, $"/api/stats/calendar?from=2026-11-23&to=2026-11-29&today={Today}");
+        var saturday = c.GetProperty("days")[5];
+        Assert.True(saturday.GetProperty("loggedAhead").GetBoolean());
+        Assert.Equal("over", saturday.GetProperty("status").GetString());
+        Assert.Equal(JsonValueKind.Null, saturday.GetProperty("recommended").ValueKind);
+        var m = await Get(client, $"/api/stats/month/2026-11?today={Today}");
+        Assert.Equal("2026-11-28", m.GetProperty("lastDate").GetString());
     }
 
     [Fact]
@@ -324,11 +319,13 @@ public abstract class StatsEndpointTestsBase
             await DbFixture.ResetDatabaseAsync(scope.ServiceProvider.GetRequiredService<AppDbContext>());
 
         var d = await Get(client, $"/api/stats/dashboard?today={Today}");
-        Assert.Equal(JsonValueKind.Null, d.GetProperty("budget").ValueKind);
+        Assert.Equal(JsonValueKind.Null, d.GetProperty("day").ValueKind);
+        Assert.Equal(JsonValueKind.Null, d.GetProperty("payingBack").ValueKind);
         Assert.Equal(JsonValueKind.Null, d.GetProperty("goal").ValueKind);
         Assert.Equal(0, d.GetProperty("streak").GetProperty("days").GetInt32());
         await Get(client, $"/api/stats/calendar?from=2026-11-01&to=2026-11-30&today={Today}");
         await Get(client, $"/api/stats/month/2026-11?today={Today}");
+        await Get(client, $"/api/stats/week/2026-11-23?today={Today}");
         var t = await Get(client, $"/api/stats/tdee?days=90&today={Today}");
         Assert.Equal(JsonValueKind.Null, t.GetProperty("estimate").ValueKind);
         Assert.False(string.IsNullOrEmpty(t.GetProperty("missing").GetString()));

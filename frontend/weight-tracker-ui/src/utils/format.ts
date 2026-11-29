@@ -79,7 +79,13 @@ export const STATUS_COLORS: Record<Status, { solid: string; light: string; soft:
 }
 
 export const statusText = (s: Status | null): string =>
-  s === 'under' ? 'On or under target' : s === 'balanced' ? 'Over, average ok' : s === 'over' ? 'Over target' : 'No log'
+  s === 'under' ? 'Under target' : s === 'balanced' ? 'Over, paid back' : s === 'over' ? 'Over, owed' : 'No log'
+
+/** Spare (green), paid back (amber), owed (red). */
+export const SAVING_COLORS = { spare: STATUS_COLORS.under, paidBack: STATUS_COLORS.balanced, owed: STATUS_COLORS.over } as const
+
+/** One color per goal, by its number, apart from each other and from the status colors. */
+export const goalColor = (n: number): string => ['#2563eb', '#c026d3', '#475569'][(n - 1) % 3]
 
 /** Calendar cell palettes from the Calendar mockup: [background, text]. "Out" = outside the current goal (lighter). */
 export const CALENDAR_COLORS = {
@@ -89,9 +95,12 @@ export const CALENDAR_COLORS = {
   weekOut: { under: ['#a4f4cf', '#006045'], balanced: ['#fee685', '#973c00'], over: ['#ffccd3', '#a50036'] },
 } as const satisfies Record<string, Record<Status, readonly [string, string]>>
 
-/** Days without a status yet: [background, text, border]. A fill always means "logged", a dashed border "planned". */
+/** Days without a status yet: [background, text, border]. A fill always means "logged", a dashed border "recommended". */
 export const PENDING_COLORS = {
   today: ['#e0f2fe', '#075985', '#0369a1'],       // logged today, without a target to compare with
-  ahead: ['#e2e8f0', '#1e293b', '#64748b'],       // a future day that is already logged
-  planned: ['#ffffff', '#6b7280', '#9ca3af'],
+  ahead: ['#e2e8f0', '#1e293b', '#64748b'],       // logged ahead, without a target
+  recommended: ['#ffffff', '#6b7280', '#9ca3af'],
 } as const
+
+/** "Sat 28" */
+export const dayLabel = (date: string): string => `${weekdayShort(date)} ${Number(date.slice(8))}`

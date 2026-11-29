@@ -1,7 +1,7 @@
 <template>
   <Teleport to="body">
     <div class="backdrop" @mousedown.self="$emit('close')">
-      <div ref="dialog" class="dialog" :class="{ sheet }" role="dialog" aria-modal="true" :aria-labelledby="titleId" tabindex="-1" @keydown="onKey">
+      <div ref="dialog" class="dialog" :class="{ sheet, steady }" role="dialog" aria-modal="true" :aria-labelledby="titleId" tabindex="-1" @keydown="onKey">
         <slot name="header" :title-id="titleId" :close="() => emit('close')">
           <header class="head">
             <h1 :id="titleId" class="title">{{ title }}</h1>
@@ -18,7 +18,7 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, useId } from 'vue'
 
-withDefaults(defineProps<{ title: string; sheet?: boolean; maxWidth?: string }>(), { sheet: false, maxWidth: '520px' })
+withDefaults(defineProps<{ title: string; sheet?: boolean; steady?: boolean; maxWidth?: string }>(), { sheet: false, steady: false, maxWidth: '520px' })
 const emit = defineEmits<{ close: [] }>()
 
 const titleId = useId()
@@ -59,6 +59,8 @@ onBeforeUnmount(() => {
 <style scoped>
 .backdrop { position: fixed; inset: 0; z-index: 50; background: rgb(0 0 0 / 0.4); display: flex; align-items: center; justify-content: center; padding: 16px; }
 .dialog { background: #fff; border-radius: 14px; width: 100%; max-width: v-bind(maxWidth); max-height: calc(100dvh - 32px); display: flex; flex-direction: column; box-shadow: 0 20px 50px rgb(0 0 0 / 0.25); outline: none; }
+/* The same height whatever it holds, so that its header stays in place while the content changes. */
+.dialog.steady { height: min(calc(100dvh - 32px), 960px); }
 .head { display: flex; align-items: center; justify-content: space-between; padding: 24px 28px 8px; }
 .title { margin: 0; font-size: 20px; font-weight: 700; }
 .close { all: unset; cursor: pointer; width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%; background: #f3f4f6; font-size: 20px; color: #374151; }

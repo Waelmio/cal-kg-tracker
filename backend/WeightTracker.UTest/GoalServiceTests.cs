@@ -287,7 +287,7 @@ public class GoalStatusTests
     [Fact]
     public void GainGoal_ProgressesTowardsAHigherWeight()
     {
-        var calc = FixtureLoader.Calc(2, days =>
+        var calc = FixtureLoader.Calc(days =>
         {
             // a clear upward trend over the last weeks
             for (var i = 0; i < 28; i++)
@@ -315,7 +315,7 @@ public class GoalStatusTests
     [Fact]
     public void NotEnoughWeighIns_IsNotBehind()
     {
-        var calc = FixtureLoader.Calc(2, days =>
+        var calc = FixtureLoader.Calc(days =>
         {
             foreach (var (d, x) in days.Where(p => p.Key < FixtureLoader.Today.AddDays(-2)).ToList()) days[d] = x with { WeightKg = null };
         });

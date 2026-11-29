@@ -18,7 +18,7 @@ public sealed record DietEffectResult(
 
 /// <summary>
 /// Every statistic of the app, as pure functions of <see cref="StatsData"/>.
-/// Rules: redesign PLAN.md section 3. Rounding is for display only; callers round with <see cref="Rnd"/>.
+/// Rounding is for display only; callers round with <see cref="Rnd"/>.
 /// </summary>
 public sealed class StatsCalculator(StatsData data)
 {
@@ -36,7 +36,6 @@ public sealed class StatsCalculator(StatsData data)
 
     public StatsData Data => data;
     public DateOnly Today => data.Today;
-    public int Window => data.Window;
 
     public static int Rnd(double x) => (int)Math.Round(x, MidpointRounding.AwayFromZero);
 
@@ -90,13 +89,14 @@ public sealed class StatsCalculator(StatsData data)
     public int? Calories(DateOnly d) => data.Days.TryGetValue(d, out var x) ? x.Calories : null;
 
     /// <summary>
-    /// Logged day: up to today, calories not null (0 counts). Today counts as soon as it is logged: a day is
-    /// normally logged once, when it is over. A future day that is logged counts when it comes.
+    /// Logged day: calories not null (0 counts), today and days logged ahead included. They count everywhere.
     /// </summary>
-    public bool IsLogged(DateOnly d) => d <= data.Today && Calories(d) is not null;
+    public bool IsLogged(DateOnly d) => Calories(d) is not null;
 
-    /// <summary>The last day the figures cover: today once it is logged, yesterday until then.</summary>
-    public DateOnly LastDay => IsLogged(data.Today) ? data.Today : data.Today.AddDays(-1);
+    private DateOnly? _lastDay;
+
+    /// <summary>The last day the figures cover: the latest logged one, and at least yesterday.</summary>
+    public DateOnly LastDay => _lastDay ??= data.Days.Keys.Where(IsLogged).Append(data.Today.AddDays(-1)).Max();
 
     public List<DateOnly> Logged(DateOnly from, DateOnly to) => Range(from, to).Where(IsLogged).ToList();
 
@@ -128,7 +128,7 @@ public sealed class StatsCalculator(StatsData data)
 
     private readonly Dictionary<DateOnly, PeriodStats> _weeks = [];
 
-    /// <summary>Cached: a week's status looks at its neighbours, and every over-target day asks for its week's status.</summary>
+    /// <summary>Cached: the same week is asked for several times.</summary>
     public PeriodStats Week(DateOnly monday)
     {
         if (!_weeks.TryGetValue(monday, out var week))
@@ -136,38 +136,169 @@ public sealed class StatsCalculator(StatsData data)
         return week;
     }
 
-    // ── Status colors (3.3) ──────────────────────────────────────────────────
+    // ── Spans: saving never crosses the start of a goal ──────────────────────
 
-    private bool HasFigures(PeriodStats w) => w.LoggedDays > 0 && w.AvgTarget is not null;
+    private List<DateOnly>? _bounds;
 
-    public WeekStatus? WeekStatusOf(DateOnly monday)
+    /// <summary>
+    /// Every goal's start date, plus the day after a goal ended when no goal covers that day. A day belongs to the
+    /// span of the latest boundary at or before it.
+    /// </summary>
+    private List<DateOnly> Boundaries()
     {
-        var w = Week(monday);
-        if (!HasFigures(w)) return null;
-        if (w.Gap <= 0) return WeekStatus.Under;
-
-        for (var n = 2; n <= data.Window; n++)
-            for (var k = 0; k < n; k++)
-            {
-                var weeks = Enumerable.Range(0, n).Select(j => Week(monday.AddDays(7 * (j - k)))).ToList();
-                if (weeks.All(x => x.LoggedDays > 0) && weeks.Sum(x => x.Gap) <= 0) return WeekStatus.Balanced;
-            }
-        return WeekStatus.Over;
+        if (_bounds is not null) return _bounds;
+        var bounds = data.Goals.Select(g => g.Start).ToHashSet();
+        foreach (var g in data.Goals)
+        {
+            if (g.EndedOn is not { } end) continue;
+            var next = end.AddDays(1);
+            if (!data.Goals.Any(o => o.Start <= next && (o.EndedOn is null || next <= o.EndedOn))) bounds.Add(next);
+        }
+        return _bounds = bounds.Order().ToList();
     }
 
+    public int Span(DateOnly d) => Boundaries().Count(b => b <= d);
+
+    // ── Saving days ──────────────────────────────────────────────────────────
+
+    /// <param name="PaidBack">Of the calories over target, the part covered by spare ones.</param>
+    /// <param name="Owed">The part still to pay back.</param>
+    /// <param name="SpareLeft">Of the calories under target, the part not used to pay anything.</param>
+    public sealed record SavedDay(int Span, int Gap, int PaidBack, int Owed, int SpareLeft);
+
+    private Dictionary<DateOnly, SavedDay>? _ledger;
+
+    /// <summary>
+    /// Every logged day with a target, logged ahead included, in date order within its span. A day over target takes
+    /// what the spare calories can give (oldest first) and owes the rest. A day at or under target first finishes the
+    /// day owing that is partly paid back, then pays the newest day owing before it, then the one before; what is left
+    /// is spare. So at most one day per span is partly paid back and still owing.
+    /// <c>utils/saving.ts</c> mirrors this for the log sheet.
+    /// </summary>
+    public IReadOnlyDictionary<DateOnly, SavedDay> Ledger()
+    {
+        if (_ledger is not null) return _ledger;
+        var ledger = new Dictionary<DateOnly, SavedDay>();
+        var owing = new List<DateOnly>();
+        var spare = new Queue<DateOnly>();
+        var span = -1;
+
+        foreach (var d in data.Days.Keys.Where(d => IsLogged(d) && Target(d) is not null).Order())
+        {
+            if (Span(d) != span)
+            {
+                span = Span(d);
+                owing.Clear();
+                spare.Clear();
+            }
+
+            var gap = Calories(d)!.Value - Target(d)!.Value;
+            if (gap > 0)
+            {
+                var need = gap;
+                while (need > 0 && spare.TryPeek(out var source))
+                {
+                    var take = Math.Min(need, ledger[source].SpareLeft);
+                    ledger[source] = ledger[source] with { SpareLeft = ledger[source].SpareLeft - take };
+                    need -= take;
+                    if (ledger[source].SpareLeft == 0) spare.Dequeue();
+                }
+                ledger[d] = new SavedDay(span, gap, gap - need, need, 0);
+                if (need > 0) owing.Add(d);
+            }
+            else
+            {
+                var left = -gap;
+                while (left > 0 && owing.Count > 0)
+                {
+                    var day = NextToPay(owing, ledger);
+                    var pay = Math.Min(left, ledger[day].Owed);
+                    ledger[day] = ledger[day] with { Owed = ledger[day].Owed - pay, PaidBack = ledger[day].PaidBack + pay };
+                    left -= pay;
+                    if (ledger[day].Owed == 0) owing.Remove(day);
+                }
+                ledger[d] = new SavedDay(span, gap, 0, 0, left);
+                if (left > 0) spare.Enqueue(d);
+            }
+        }
+        return _ledger = ledger;
+    }
+
+    /// <summary>Of days owing, in date order: the partly paid one, otherwise the newest.</summary>
+    private static DateOnly NextToPay(List<DateOnly> owing, Dictionary<DateOnly, SavedDay> ledger)
+    {
+        var started = owing.FindIndex(d => ledger[d].PaidBack > 0);
+        return owing[started >= 0 ? started : owing.Count - 1];
+    }
+
+    /// <param name="TotalSpared">Everything eaten under target.</param>
+    /// <param name="Spare">The part of it still unused, on <c>SpareDays</c> days.</param>
+    /// <param name="CurrentGoal">Whether the figures are those of today's span.</param>
+    public sealed record SavingFigures(
+        int TotalSpared, int Spare, int SpareDays, int PaidBack, int Owed, int OwedDays, bool CurrentGoal);
+
+    private SavingFigures Sum(IEnumerable<SavedDay> days, bool current)
+    {
+        var list = days.ToList();
+        return new SavingFigures(
+            list.Sum(x => Math.Max(0, -x.Gap)), list.Sum(x => x.SpareLeft), list.Count(x => x.SpareLeft > 0),
+            list.Sum(x => x.PaidBack), list.Sum(x => x.Owed), list.Count(x => x.Owed > 0), current);
+    }
+
+    /// <summary>
+    /// A period's figures count one goal: the current one if the period touches it, otherwise the latest one in the period.
+    /// </summary>
+    public SavingFigures Saving(DateOnly from, DateOnly to)
+    {
+        var current = Span(data.Today);
+        var days = Range(from, to).ToList();
+        var span = days.Any(d => Span(d) == current) ? current : Span(to);
+        var ledger = Ledger();
+        return Sum(days.Where(d => ledger.TryGetValue(d, out var x) && x.Span == span).Select(d => ledger[d]), span == current);
+    }
+
+    /// <summary>Everything in today's span.</summary>
+    public SavingFigures CurrentSaving()
+    {
+        var current = Span(data.Today);
+        return Sum(Ledger().Values.Where(x => x.Span == current), true);
+    }
+
+    /// <summary>
+    /// The day the next entry under target would pay, among those owing before the first day from today nobody logged:
+    /// the partly paid one, otherwise the newest. When every day owing comes after it (logged ahead), the same of those.
+    /// </summary>
+    public DateOnly? NextDayToSave()
+    {
+        var current = Span(data.Today);
+        var owing = Ledger().Where(p => p.Value.Span == current && p.Value.Owed > 0).Select(p => p.Key).Order().ToList();
+        if (owing.Count == 0) return null;
+        var free = data.Today;
+        while (Calories(free) is not null) free = free.AddDays(1);
+        var before = owing.Where(d => d < free).ToList();
+        return NextToPay(before.Count > 0 ? before : owing, _ledger!);
+    }
+
+    // ── Status colors ────────────────────────────────────────────────────────
+
+    private bool HasFigures(PeriodStats p) => p.LoggedDays > 0 && p.AvgTarget is not null;
+
+    /// <summary>Green at or under target, yellow when everything over it is paid back, red while some is owed.</summary>
     public WeekStatus? DayStatus(DateOnly d)
     {
-        if (!IsLogged(d) || Target(d) is not { } target) return null;
-        if (Calories(d)!.Value <= target) return WeekStatus.Under;
-        return WeekStatusOf(MondayOf(d)) == WeekStatus.Over ? WeekStatus.Over : WeekStatus.Balanced;
+        if (!Ledger().TryGetValue(d, out var x)) return null;
+        return x.Gap <= 0 ? WeekStatus.Under : x.Owed == 0 ? WeekStatus.Balanced : WeekStatus.Over;
     }
 
-    /// <summary>Months are only green or red.</summary>
-    public WeekStatus? MonthStatus(DateOnly firstOfMonth)
+    /// <summary>
+    /// Weeks and months: green at or under target on average, yellow when every day over it is paid back, red otherwise.
+    /// </summary>
+    public WeekStatus? PeriodStatus(DateOnly from, DateOnly to)
     {
-        var m = Period(firstOfMonth, firstOfMonth.AddMonths(1).AddDays(-1));
-        if (!HasFigures(m)) return null;
-        return m.Gap <= 0 ? WeekStatus.Under : WeekStatus.Over;
+        var p = Period(from, to);
+        if (!HasFigures(p)) return null;
+        if (p.Gap <= 0) return WeekStatus.Under;
+        return Range(from, to).Any(d => DayStatus(d) == WeekStatus.Over) ? WeekStatus.Over : WeekStatus.Balanced;
     }
 
     /// <summary>Inside the current goal (start to target date, or end date if it ended). No goal: always inside.</summary>
@@ -182,109 +313,90 @@ public sealed class StatsCalculator(StatsData data)
         return days.Count(InGoal) * 2 > days.Count;
     }
 
-    // ── Budget and planned days (3.4) ────────────────────────────────────────
+    // ── Recommendations ──────────────────────────────────────────────────────
 
-    public sealed record BudgetResult(
-        IReadOnlyDictionary<DateOnly, int> Days,        // today..Sunday, rounded, planned days included
-        IReadOnlySet<DateOnly> UserLogged,              // future days the user logged (kept as typed)
-        int TodayBudget,                                // today's share, whether or not it is logged
-        int PerDay,                                     // the budget of the days to come, today included until it is logged
-        double TodayExact,                              // the same, before rounding
-        double Pool,                                    // what all the free days (today included) share, before clamping
-        bool ReachesTarget,                             // false when even this plan leaves the window over target
-        IReadOnlyDictionary<DateOnly, int> FutureDays); // the next Window-1 weeks (see FutureBudget)
+    /// <summary>What is owed is cut from the coming days a seventh at a time...</summary>
+    public const int Horizon = 7;
+    /// <summary>...and by at least this much a day until it is paid, so the tail ends.</summary>
+    public const int MinCut = 50;
+    /// <summary>Recommendations are not worked out further ahead than this.</summary>
+    private const int MaxDaysAhead = 800;
 
-    /// <summary>Until today is logged it counts as its budget. Once it is, the other days share what it left.</summary>
-    public BudgetResult? Budget()
+    /// <param name="PaysBack">How far under the day's target the recommendation is.</param>
+    public sealed record Recommendation(int Kcal, int PaysBack);
+
+    private readonly Dictionary<DateOnly, Recommendation> _recommendations = [];
+    private readonly Dictionary<int, double> _stillOwed = [];
+    private DateOnly? _nextToRecommend;
+
+    /// <summary>
+    /// A day from today nobody logged: the target minus a share of what is owed, never above the target and never below
+    /// the minimum. Each day assumes the ones before it were followed. Cheat days keep their target. Null for a past
+    /// day, a logged one or a day without a target. Recommended days count in no statistic.
+    /// </summary>
+    public Recommendation? Recommend(DateOnly day)
     {
-        var today = data.Today;
-        if (Target(today) is null) return null;
-
-        var monday = MondayOf(today);
-        var sunday = monday.AddDays(6);
-        var past = Logged(monday.AddDays(-7 * (Window - 1)), today.AddDays(-1)).Where(d => Target(d) is not null).ToList();
-        var rest = Range(today, sunday).ToList();
-
-        // Future days the user logged are real logs, they shape the budget at once.
-        var planned = rest.Where(d => d > today && Calories(d) is not null).ToDictionary(d => d, d => (double)Calories(d)!.Value);
-
-        double T(DateOnly d) => Target(d) ?? 0;
-        var targets = past.Concat(rest).Sum(T);
-        var eatenPast = past.Sum(d => (double)Calories(d)!.Value);
-
-        Dictionary<DateOnly, double> Solve(IReadOnlyCollection<DateOnly> free, double fixedKcal)
+        if (day < data.Today || day.DayNumber - data.Today.DayNumber > MaxDaysAhead) return null;
+        for (var d = _nextToRecommend ?? data.Today; d <= day; d = d.AddDays(1))
         {
-            if (free.Count == 0) return [];
-            var extra = (targets - eatenPast - fixedKcal - free.Sum(T)) / free.Count;
-            return free.ToDictionary(d => d, d => Math.Max(0, T(d) + extra));
+            _nextToRecommend = d.AddDays(1);
+            if (Calories(d) is not null || Target(d) is not { } target) continue;
+
+            var span = Span(d);
+            if (!_stillOwed.TryGetValue(span, out var owed))
+                owed = Ledger().Values.Where(x => x.Span == span).Sum(x => x.Owed);
+
+            double kcal = target;
+            var cheat = data.Days.TryGetValue(d, out var row) && row.IsCheatDay;
+            if (!cheat && data.MinimumKcal < target && owed > 0)
+                kcal = Math.Min(target, Math.Max(data.MinimumKcal, target - Math.Max(owed / Horizon, Math.Min(owed, MinCut))));
+
+            _stillOwed[span] = owed - (target - kcal);
+            _recommendations[d] = new Recommendation(Rnd(kcal), Rnd(target - kcal));
         }
+        return _recommendations.GetValueOrDefault(day);
+    }
 
-        var free = rest.Where(d => !planned.ContainsKey(d)).ToList();
-        var result = Solve(free, planned.Values.Sum());
-        var todayBudget = result[today];
-        var todayEaten = todayBudget;
-
-        if (Calories(today) is { } eaten)
+    /// <summary>For a day from today that is logged: what would be recommended if it were not.</summary>
+    /// <param name="asPlainDay">Leaves the cheat day mark out, for the log sheet's switch.</param>
+    public Recommendation? RecommendIfFree(DateOnly d, bool asPlainDay = false)
+    {
+        if (d < data.Today) return null;
+        var cheat = data.Days.TryGetValue(d, out var row) && row.IsCheatDay;
+        if (Calories(d) is null && !(asPlainDay && cheat)) return Recommend(d);
+        var days = new Dictionary<DateOnly, DayData>(data.Days)
         {
-            todayEaten = eaten;
-            result = Solve(free.Where(d => d != today).ToList(), planned.Values.Sum() + eaten);
-            result[today] = todayBudget;
-        }
-
-        // The plan as it would be eaten, which the following weeks build on.
-        var simulated = rest.ToDictionary(d => d, d => planned.TryGetValue(d, out var typed) ? typed : d == today ? todayEaten : result[d]);
-        var reaches = eatenPast + simulated.Values.Sum() - targets < 0.5;
-
-        var days = new SortedDictionary<DateOnly, int>();
-        foreach (var d in rest) days[d] = Rnd(planned.TryGetValue(d, out var typed) ? typed : result[d]);
-
-        var next = IsLogged(today) ? free.FirstOrDefault(d => d > today, today) : today;
-        return new BudgetResult(days, planned.Keys.ToHashSet(), Rnd(todayBudget), days[next], todayBudget,
-            targets - eatenPast - planned.Values.Sum(), reaches, FutureBudget(monday, simulated));
+            [d] = row! with { Calories = null, IsCheatDay = cheat && !asPlainDay },
+        };
+        return new StatsCalculator(data.WithDays(days)).Recommend(d);
     }
 
     /// <summary>
-    /// Plans the weeks after this one, as far as it takes for the average to be reached again. Week k looks at the
-    /// Window weeks ending with it, counts what was logged and what is planned before it as eaten, and shares what is
-    /// left over its free days. So a debt this week can't absorb (budget at 0), or a day typed in advance, lowers the
-    /// next weeks until the debt leaves the window. A debt only ever touches the next Window-1 weeks.
-    /// <para>
-    /// The plan never goes above the target: without that cap, the week that pays back an over-target week would
-    /// itself be "under" and hand the same calories back one week later, forever (+G, -G, +G...).
-    /// </para>
+    /// The week's deficit if the recommendations are followed: logged days, logged ahead included, plus the days from
+    /// today nobody logged. A past day nobody logged is left out. Null when a counted day has no TDEE.
     /// </summary>
-    private IReadOnlyDictionary<DateOnly, int> FutureBudget(DateOnly thisMonday, Dictionary<DateOnly, double> simulated)
+    public int? ExpectedDeficit(DateOnly monday)
     {
-        var future = new SortedDictionary<DateOnly, int>();
-        for (var k = 1; k < Window; k++)
+        var total = 0;
+        var counted = 0;
+        foreach (var d in Range(monday, monday.AddDays(6)))
         {
-            var monday = thisMonday.AddDays(7 * k);
-            var week = Range(monday, monday.AddDays(6)).ToList();
-
-            // Balance of the window before this week: logged days before today, then the plan.
-            var debt = Range(monday.AddDays(-7 * (Window - 1)), monday.AddDays(-1)).Sum(d => Target(d) is not { } t ? 0
-                : d < data.Today ? (Calories(d) is { } eaten ? eaten - t : 0)
-                : simulated.TryGetValue(d, out var kcal) ? kcal - t : 0);
-
-            // Days of this week the user already logged ahead of time stay as typed.
-            debt += week.Sum(d => Calories(d) is { } typed ? typed - (Target(d) ?? 0) : 0);
-            var free = week.Where(d => Calories(d) is null).ToList();
-            var cut = free.Count == 0 ? 0 : Math.Max(0, debt) / free.Count;
-
-            foreach (var d in week)
-            {
-                simulated[d] = Calories(d) is { } typed ? typed : Math.Max(0, (Target(d) ?? 0) - cut);
-                future[d] = Rnd(simulated[d]);
-            }
+            if ((Calories(d) ?? Recommend(d)?.Kcal) is not { } kcal) continue;
+            if (Tdee(d) is not { } tdee) return null;
+            total += tdee - kcal;
+            counted++;
         }
-        return future;
+        return counted > 0 ? total : null;
     }
 
-    // ── Streak (3.5) ─────────────────────────────────────────────────────────
+    // ── Streak ───────────────────────────────────────────────────────────────
 
-    public sealed record StreakResult(int Days, int? NextGap);
+    /// <param name="BlockedBy">With no streak: the latest logged day, which is the one in the way.</param>
+    public sealed record StreakResult(int Days, int? NextGap, DateOnly? BlockedBy);
 
-    /// <summary>Longest k such that the last k logged days have a total gap at or below zero.</summary>
+    /// <summary>
+    /// Longest k such that the last k logged days have a total gap at or below zero, logged ahead included.
+    /// </summary>
     public StreakResult Streak()
     {
         var days = data.Days.Keys.Where(d => IsLogged(d) && Target(d) is not null).OrderByDescending(d => d).ToList();
@@ -296,7 +408,8 @@ public sealed class StatsCalculator(StatsData data)
             running.Add(cum);
             if (cum <= 0) best = k;
         }
-        return new StreakResult(best, best < running.Count ? running[best] : null);
+        return new StreakResult(best, best < running.Count ? running[best] : null,
+            best == 0 && days.Count > 0 ? days[0] : null);
     }
 
     // ── Weight (3.7) ─────────────────────────────────────────────────────────

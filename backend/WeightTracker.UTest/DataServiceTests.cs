@@ -296,7 +296,7 @@ public class DataServiceTests
         var service = new DataService(db);
 
         await service.ImportAsync(new ExportImportDto(
-            new ExportSettingsDto(185, "lbs", 4),
+            new ExportSettingsDto(185, "lbs", 1400),
             [],
             [],
             []
@@ -305,7 +305,7 @@ public class DataServiceTests
         var settings = await db.UserSettings.FindAsync(1);
         Assert.Equal(185, settings!.HeightCm);
         Assert.Equal("lbs", settings.PreferredUnit);
-        Assert.Equal(4, settings.AveragingWeeks);
+        Assert.Equal(1400, settings.MinimumKcal);
     }
 
     [Fact]
@@ -324,7 +324,7 @@ public class DataServiceTests
         var settings = await db.UserSettings.FindAsync(1);
         Assert.NotNull(settings);
         Assert.Equal(175, settings.HeightCm);
-        Assert.Equal(2, settings.AveragingWeeks);
+        Assert.Equal(1500, settings.MinimumKcal);
     }
 
     [Fact]

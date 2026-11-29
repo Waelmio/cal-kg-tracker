@@ -8,10 +8,10 @@
         </div>
       </div>
       <ul class="legend">
-        <li><i :style="{ background: STATUS_COLORS.under.solid }" />On or under target</li>
-        <li><i :style="{ background: STATUS_COLORS.balanced.solid }" /><InfoTip :label="`Over, ${app.settings.averagingWeeks}-week average ok`" text="Over target, but fine averaged with the weeks around it." /></li>
-        <li><i :style="{ background: STATUS_COLORS.over.solid }" />Over target</li>
-        <li><i class="light" /><InfoTip label="Lighter: outside the goal" text="Outside your current goal." /></li>
+        <li><i :style="{ background: STATUS_COLORS.under.solid }" />Under target</li>
+        <li><i :style="{ background: STATUS_COLORS.balanced.solid }" />Over, paid back</li>
+        <li><i :style="{ background: STATUS_COLORS.over.solid }" />Over, owed</li>
+        <li v-for="n in goalNumbers" :key="n"><i class="gl" :style="{ background: goalColor(n) }" />Goal {{ n }}</li>
       </ul>
     </div>
 
@@ -28,19 +28,29 @@
     <p v-else-if="bars.length === 0" class="empty">Nothing logged yet.</p>
 
     <div v-else class="scroll">
-      <div class="bars" :style="{ minWidth: bars.length * 54 + 'px', gridTemplateColumns: `repeat(${bars.length}, minmax(0, 1fr))` }">
-        <!-- A month opens its summary; weeks have none. -->
-        <component :is="b.month ? 'button' : 'div'" v-for="b in bars" :key="b.from" :type="b.month ? 'button' : undefined" class="col" :class="{ open: b.month }" :title="b.tip" :aria-label="b.tip" @click="b.month && $emit('month-summary', b.month)">
-          <div class="half up"><span class="lbl">{{ b.upLabel }}</span><div class="bar top" :style="{ height: b.up + 'px', background: b.color }" /></div>
-          <div class="half down"><div class="bar bottom" :style="{ height: b.down + 'px', background: b.color }" /><span class="lbl">{{ b.downLabel }}</span></div>
-          <div class="avg">{{ b.avg }}</div>
-          <div class="name">{{ b.name }}</div>
-          <div class="wt">{{ b.weight }}</div>
-          <div class="wt">{{ b.change }}</div>
-        </component>
+      <div class="chart" :style="{ minWidth: bars.length * 58 + 52 + 'px' }">
+        <!-- The zero line -->
+        <span class="zero">Target</span>
+        <div class="bars" :style="{ gridTemplateColumns: `repeat(${bars.length}, minmax(0, 1fr))` }">
+          <!-- A week or a month opens its summary. -->
+          <button
+            v-for="b in bars" :key="b.from" type="button" class="col" :aria-label="b.tip" v-on="b.month ? {} : on(b.from)"
+            @click="b.month ? $emit('month-summary', b.month) : $emit('week-summary', b.from)"
+          >
+            <span class="half up"><span class="lbl">{{ b.upLabel }}</span><span class="bar top" :style="{ height: b.up + 'px', background: b.color }" /></span>
+            <span class="half down"><span class="bar bottom" :style="{ height: b.down + 'px', background: b.color }" /><span class="lbl">{{ b.downLabel }}</span></span>
+            <span class="avg">{{ b.avg }}<small v-if="b.target != null" :class="{ changed: b.changed }">/ {{ b.target }}</small></span>
+            <span class="name">{{ b.name }}</span>
+            <span class="wt">{{ b.weight }}</span>
+            <span class="wt" :style="{ color: b.tone }">{{ b.change }}</span>
+            <span class="goal" :style="{ background: b.band }" />
+          </button>
+        </div>
       </div>
     </div>
-    <p class="note">Bars show the gap to the target. Planned days are left out.</p>
+    <HoverCard v-if="card && hovered" :anchor="card.anchor">
+      <WeekCard :week="isoWeek(hovered.from)" :current="hovered.from === mondayOf(app.today)" :figures="hovered" :goals="[]" :unit="app.unit" />
+    </HoverCard>
   </section>
 </template>
 
@@ -48,14 +58,17 @@
 import { computed, ref } from 'vue'
 import ErrorNote from '../ui/ErrorNote.vue'
 import Skeleton from '../ui/Skeleton.vue'
-import InfoTip from '../ui/InfoTip.vue'
+import HoverCard from '../ui/HoverCard.vue'
+import WeekCard from '../cards/WeekCard.vue'
+import { useHoverCard } from '../../composables/useHoverCard'
 import { useAppStore } from '../../stores/app'
 import { useAsyncData } from '../../composables/useAsyncData'
 import * as statsApi from '../../api/stats'
-import { isoWeek } from '../../utils/dates'
-import { kcal, monthTitle, STATUS_COLORS, weight, weightChange } from '../../utils/format'
+import { isoWeek, mondayOf } from '../../utils/dates'
+import { goalColor, kcal, monthTitle, STATUS_COLORS, weight, weightChange } from '../../utils/format'
+import { goalBand } from '../../utils/goals'
 
-defineEmits<{ 'month-summary': [month: string] }>()
+defineEmits<{ 'month-summary': [month: string]; 'week-summary': [monday: string] }>()
 
 const app = useAppStore()
 const modes = [{ value: 'week', label: 'Weekly' }, { value: 'month', label: 'Monthly' }] as const
@@ -77,9 +90,13 @@ const scale = computed(() => {
 })
 const shown = computed(() => (data.value ?? []).filter((p) => p.loggedDays > 0 && p.avgCalories != null))
 
+const goalNumbers = computed(() => [...new Set(shown.value.flatMap((p) => p.goals))].sort((a, b) => a - b))
+const { card, on } = useHoverCard<string>()
+const hovered = computed(() => (mode.value === 'week' ? shown.value.find((p) => p.from === card.value?.key) : undefined))
+
 const bars = computed(() =>
   shown.value
-    .map((p) => {
+    .map((p, i, all) => {
       // Without a target there is no gap to draw, but the average is still worth showing.
       const gap = p.avgTarget == null ? null : p.avgCalories! - p.avgTarget
       const h = gap == null ? 0 : Math.max(2, Math.round(Math.abs(gap) * scale.value))
@@ -92,9 +109,13 @@ const bars = computed(() =>
         up: over ? h : 0, down: over ? 0 : h,
         upLabel: over ? `+${gap}` : '', downLabel: over || gap == null ? '' : gap === 0 ? '0' : `−${Math.abs(gap)}`,
         avg: kcal(p.avgCalories), name,
+        target: p.avgTarget, changed: i > 0 && all[i - 1].avgTarget !== p.avgTarget,
+        band: goalBand(p.goals, '90deg'),
+        // Green toward the goal: here, down.
+        tone: !p.weightChangeKg ? undefined : p.weightChangeKg < 0 ? '#007a55' : '#c70036',
         weight: p.avgWeightKg == null ? '' : `${weight(p.avgWeightKg, app.unit, true)}`,
         change: p.weightChangeKg == null ? '' : weightChange(p.weightChangeKg, app.unit),
-        tip: `${name}: average ${p.avgCalories}, ${p.avgTarget == null ? 'no target' : `target ${p.avgTarget}`}${mode.value === 'month' ? '. Open the month summary' : ''}`,
+        tip: `${name}: average ${p.avgCalories}, ${p.avgTarget == null ? 'no target' : `target ${p.avgTarget}`}${mode.value === 'month' ? '. Open the month summary' : '. Open the week summary'}`,
       }
     }),
 )
@@ -112,12 +133,14 @@ h2 { margin: 0; font-size: 16px; font-weight: 600; }
 .legend li { display: inline-flex; align-items: center; gap: 6px; }
 .legend i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
 .legend i.light { background: linear-gradient(90deg, #a4f4cf 50%, #ffccd3 50%); }
+.legend i.gl { height: 4px; }
 .scroll { overflow-x: auto; }
+.chart { position: relative; padding-left: 48px; }
+.zero { position: absolute; left: 0; top: 88px; font-size: 12px; font-weight: 600; }
 .bars { display: grid; }
-.col { display: flex; flex-direction: column; align-items: center; text-align: center; }
-.col.open { border: 0; border-radius: 8px; padding: 0 0 6px; background: none; font: inherit; color: inherit; }
-.col.open:hover { background: #f3f4f6; }
-.col.open:focus-visible { outline: 2px solid #0284c7; outline-offset: -2px; }
+.col { display: flex; flex-direction: column; align-items: center; text-align: center; border: 0; border-radius: 8px; padding: 0; background: none; font: inherit; color: inherit; }
+.col:hover { background: #f3f4f6; }
+.col:focus-visible { outline: 2px solid #0284c7; outline-offset: -2px; }
 .half { width: 100%; height: 96px; display: flex; flex-direction: column; align-items: center; }
 .half.up { justify-content: flex-end; border-bottom: 1px solid #6b7280; }
 .texts { display: flex; flex-direction: column; align-items: center; gap: 5px; padding-top: 4px; height: 84px; box-sizing: border-box; }
@@ -125,8 +148,11 @@ h2 { margin: 0; font-size: 16px; font-weight: 600; }
 .bar.top { border-radius: 4px 4px 0 0; }
 .bar.bottom { border-radius: 0 0 4px 4px; }
 .lbl { font-size: 12px; color: #374151; }
-.avg { font-size: 16px; font-weight: 700; }
-.name, .wt { font-size: 12px; color: #4b5563; white-space: nowrap; }
-.note { margin: 0; font-size: 13px; color: #4b5563; }
+.avg { font-size: 15px; font-weight: 700; white-space: nowrap; }
+.avg small { display: block; font-size: 11px; font-weight: 400; color: #6b7280; }
+.avg small.changed { color: #1f2937; font-weight: 700; }
+.name, .wt { font-size: 12px; color: #4b5563; min-height: 18px; }
+.wt { white-space: nowrap; }
+.goal { width: 100%; height: 4px; margin-top: 4px; }
 .empty { color: #4b5563; margin: 0; }
 </style>

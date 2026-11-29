@@ -11,9 +11,14 @@
       <!-- Desktop: the week -->
       <div class="week" role="group" aria-label="Week">
         <button type="button" class="box" aria-label="Previous week" @click="go(-7)">‹</button>
-        <button v-for="d in weekDays" :key="d.date" type="button" class="day" :class="{ plan: d.planned }" :style="d.style" :aria-pressed="d.date === date" @click="select(d.date)">
+        <button v-for="d in weekDays" :key="d.date" type="button" class="day" :class="{ rec: d.recommended }" :style="d.style" :aria-pressed="d.date === date" @click="select(d.date)">
           <span class="dn">{{ d.name }}</span>
-          <span v-if="ready" class="dk">{{ d.kcal }}</span><Skeleton v-else width="28px" height="12px" style="margin-top: 3px" />
+          <template v-if="ready">
+            <span class="dk">{{ d.kcal }}</span>
+            <span class="dg">{{ d.gap }}</span>
+            <span v-if="d.bar != null" class="paid"><i :style="{ width: d.bar + '%' }" /></span>
+          </template>
+          <Skeleton v-else width="28px" height="12px" style="margin-top: 3px" />
         </button>
         <button type="button" class="box" aria-label="Next week" @click="go(7)">›</button>
       </div>
@@ -47,17 +52,24 @@
               {{ kcalUndo ? 'Undo' : 'Remove' }}
             </button>
           </div>
+          <div v-if="recommended != null || target != null" class="pills">
+            <span v-if="recommended != null" class="pill rec">Recommended {{ recommended }}</span>
+            <span v-if="target != null" class="pill tgt">Target {{ target }}</span>
+          </div>
           <div class="stepper">
             <button type="button" aria-label="50 kcal less" @click="addKcal(-50)">−</button>
-            <input id="kcal" v-model="kcalText" inputmode="numeric" :placeholder="kcalPlaceholder" autocomplete="off" :aria-invalid="kcalError !== ''" @click="fillPlanned" />
+            <input id="kcal" v-model="kcalText" inputmode="numeric" :placeholder="kcalPlaceholder" autocomplete="off" :aria-invalid="kcalError !== ''" @click="fillRecommended" />
             <button type="button" aria-label="50 kcal more" @click="addKcal(50)">+</button>
           </div>
           <div class="quick">
             <button v-for="n in [100, 250, 500]" :key="n" type="button" @click="addKcal(n)">+{{ n }}</button>
           </div>
+          <Meter
+            v-if="target != null" :eaten="kcalValue" :recommended="recommended" :target="target"
+            :paid-back="selected?.paidBack" :owed="selected?.owed" values
+          />
           <p v-if="kcalError" class="invalid">{{ kcalError }}</p>
-          <p v-else class="left" data-test="kcal-hint">{{ kcalHint }}</p>
-          <p class="after">{{ kcalAfter }}</p>
+          <p v-else class="hint" data-test="kcal-hint"><strong v-if="hint.lead">{{ hint.lead }}</strong>{{ hint.lead && hint.text ? ' ' : '' }}{{ hint.text }}</p>
         </section>
 
         <!-- Weight, cheat day (phone) and note -->
@@ -115,14 +127,16 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import Modal from '../ui/Modal.vue'
 import ErrorNote from '../ui/ErrorNote.vue'
 import Skeleton from '../ui/Skeleton.vue'
+import Meter from '../ui/Meter.vue'
 import { useAppStore } from '../../stores/app'
 import { useLogSheetStore } from '../../stores/logSheet'
 import { useLogWeeksStore } from '../../stores/logWeeks'
 import * as logApi from '../../api/dailyLog'
 import { addDays, mondayOf } from '../../utils/dates'
-import { CALENDAR_COLORS, PENDING_COLORS, relativeDay, shortDate, weekdayShort } from '../../utils/format'
+import { CALENDAR_COLORS, dayLabel, PENDING_COLORS, relativeDay, shortDate, signed, weekdayShort } from '../../utils/format'
+import { saveDays, type SavedDay } from '../../utils/saving'
 import { displayWeight, toKg } from '../../utils/units'
-import type { LogDay, LogWeek } from '../../types'
+import type { LedgerDay, LogDay, LogWeek } from '../../types'
 
 const app = useAppStore()
 const sheet = useLogSheetStore()
@@ -185,80 +199,100 @@ const canSave = computed(() => {
     || cheat.value !== d.isCheatDay || note.value.trim() !== (d.notes ?? '')
 })
 
-// ── Budget and hints ───────────────────────────────────────────────────────
+// ── Recommendation, saving and hints ───────────────────────────────────────
 
 const whenLabel = computed(() => {
   const r = relativeDay(date.value, app.today)
   return ['Today', 'Yesterday', 'Tomorrow'].includes(r) ? `${r}, ${weekdayShort(date.value)} ${shortDate(date.value)}` : r
 })
 
-const isToday = computed(() => date.value === app.today)
-/** What switching the cheat day changes: the TDEE instead of the target (the target itself without a TDEE). */
-const cheatExtra = computed(() => {
-  const d = day.value
-  return d?.calorieTarget == null ? 0 : (d.tdee ?? d.calorieTarget) - d.calorieTarget
-})
-const target = computed(() => (day.value?.calorieTarget == null ? null : day.value.calorieTarget + (cheat.value ? cheatExtra.value : 0)))
-/** How far the switch moves the day's target from what is stored. */
-const cheatChange = computed(() => (cheat.value ? cheatExtra.value : 0) - (day.value?.isCheatDay ? cheatExtra.value : 0))
-/** The day's budget, following the cheat day switch. A future day that is logged has a target, not a budget. */
-const budget = computed(() => {
-  const d = day.value
-  if (d?.planned == null || (hadKcal.value && !isToday.value)) return null
-  return Math.max(0, d.planned + cheatChange.value)
-})
+/** A day's target; a cheat day uses the TDEE (the target itself without one). */
+const targetOf = (d: LogDay, isCheat: boolean) => (d.calorieTarget == null ? null : isCheat ? d.tdee ?? d.calorieTarget : d.calorieTarget)
+const target = computed(() => (day.value ? targetOf(day.value, cheat.value) : null))
+/** What a day from today gets if it is free: its target on a cheat day. */
+const recommendedOf = (d: LogDay, isCheat: boolean) => (d.recommended == null ? null : isCheat ? targetOf(d, true) : d.recommended)
+/** Shown for a day not logged yet and for one logged ahead. */
+const recommended = computed(() =>
+  day.value && (!hadKcal.value || date.value > app.today) ? recommendedOf(day.value, cheat.value) : null)
 
-// Same rule as the server's budget: what today leaves of the pool is shared by the other free days. Until
-// something is typed, today counts as its budget.
-const restOfWeek = computed<number | null>(() => {
-  const w = filled.value?.week.thisWeek
-  if (!isToday.value || !w || w.otherDays === 0 || budget.value == null || day.value == null) return null
-  const today = kcalValue.value ?? w.todayBudget + cheatChange.value
-  return Math.max(0, Math.round((w.pool + cheatChange.value - today) / w.otherDays))
-})
+/** The logged days with what is typed in place of the selected day. Null leaves that day out. */
+function ledgerWith(kcal: number | null): LedgerDay[] {
+  const d = day.value
+  const others = (filled.value?.week.ledger ?? []).filter((x) => x.date !== d?.date)
+  const t = target.value
+  return d && kcal != null && t != null ? [...others, { date: d.date, calories: kcal, target: t, span: d.span }] : others
+}
+const saved = computed(() => saveDays(ledgerWith(kcalValue.value)))
+const selected = computed<SavedDay | undefined>(() => saved.value.get(date.value))
 
-const kcalHint = computed(() => {
-  const limit = budget.value ?? target.value
-  if (kcalEmpty.value) {
-    if (hadKcal.value) return 'Calories are removed when you save'
-    return budget.value != null ? `Budget ${budget.value}` : ''
+/**
+ * What a value pays back: how much less is owed than without this day, and on which day: of those it changes, the one
+ * that was partly paid already, otherwise the newest (the order they are paid in).
+ */
+function pays(kcal: number) {
+  const before = saveDays(ledgerWith(null))
+  let amount = 0
+  let on: { date: string; day: SavedDay; started: boolean } | null = null
+  for (const [d, now] of saveDays(ledgerWith(kcal))) {
+    const was = before.get(d)
+    const less = (was?.owed ?? 0) - now.owed
+    if (d === date.value || less <= 0) continue
+    amount += less
+    const started = (was?.paidBack ?? 0) > 0
+    if (!on || (started !== on.started ? started : d > on.date)) on = { date: d, day: now, started }
   }
-  if (kcalValue.value === 0) return '0 kcal, saved as a fasting day'
-  if (kcalValue.value == null || limit == null) return ''
-  const gap = limit - kcalValue.value
-  return gap >= 0 ? `${gap} left of ${limit}` : `${-gap} over ${limit}`
-})
-const kcalAfter = computed(() => {
-  if (deleting.value) return ''
-  if (!kcalEmpty.value) return restOfWeek.value != null ? `Rest of the week: ${restOfWeek.value} a day` : ''
-  if (day.value?.calorieTarget != null && date.value >= app.today)
-    return hadKcal.value ? `${isToday.value ? 'Today' : 'The day'} goes back to planned. Type 0 for a fasting day.` : 'Type 0 for a fasting day.'
-  return ''
+  return { amount, on }
+}
+
+const hint = computed<{ lead?: string; text: string }>(() => {
+  if (!ready.value) return { text: '' }
+  if (kcalEmpty.value) {
+    if (hadKcal.value) return { text: 'Calories are removed when you save' }
+    const rec = recommended.value
+    if (rec == null) return { text: '' }
+    const p = pays(rec)
+    return { text: `Recommended ${rec}${p.on ? `, pays back ${p.amount} of ${dayLabel(p.on.date)}` : ''}. Type 0 for a fasting day.` }
+  }
+  if (kcalValue.value == null) return { text: '' }
+  if (kcalValue.value === 0) return { text: '0 kcal, saved as a fasting day' }
+  const d = selected.value
+  if (!d) return { text: '' }
+  if (d.gap < 0) {
+    const p = pays(kcalValue.value)
+    const paid = p.on ? `${dayLabel(p.on.date)}: ${p.on.day.paidBack} / ${p.on.day.paidBack + p.on.day.owed} paid back.` : ''
+    return { lead: `${-d.gap} spared.`, text: paid }
+  }
+  if (d.gap === 0) return { text: 'On target.' }
+  if (d.owed === 0) return { text: `${d.gap} over target, paid back from your spare calories.` }
+  return { text: `${d.owed} owed.${date.value <= app.today ? ' Recommendations go down from tomorrow.' : ''}` }
 })
 
-const kcalPlaceholder = computed(() => (budget.value != null && !kcalUndo.value ? String(budget.value) : 'Not logged'))
+const kcalPlaceholder = computed(() => (recommended.value != null && !kcalUndo.value ? String(recommended.value) : 'Not logged'))
 // The last weight itself, nothing else.
 const kgPlaceholder = computed(() => shownWeight(day.value?.lastWeightKg) || 'Weight')
-const cheatHint = computed(() => (day.value?.tdee ? `Uses ${day.value.tdee} kcal as ${isToday.value ? "today's" : "the day's"} target` : 'Uses your TDEE as the target'))
-const cheatHintShort = computed(() => (day.value?.tdee ? `uses ${day.value.tdee} as the target` : 'uses your TDEE as the target'))
+const cheatHint = computed(() => (day.value?.tdee ? `Target becomes ${day.value.tdee} (your TDEE)` : 'Target becomes your TDEE'))
+const cheatHintShort = computed(() => (day.value?.tdee ? `target becomes ${day.value.tdee} (your TDEE)` : 'target becomes your TDEE'))
 
 const weekDays = computed(() => {
   const monday = mondayOf(date.value)
   const days = filled.value?.week.monday === monday ? filled.value.week.days : []
   return Array.from({ length: 7 }, (_, i) => {
     const d = addDays(monday, i)
-    const selected = d === date.value
+    const isSelected = d === date.value
     const stored = days.find((x) => x.date === d)
-    const logged = selected ? kcalValue.value : stored?.calories ?? null
-    const plan = restOfWeek.value != null && d > date.value ? restOfWeek.value : selected ? budget.value : stored?.planned ?? null
-    const colors = selected || logged == null ? null
-      : stored?.status ? CALENDAR_COLORS.day[stored.status]
-      : d === app.today ? PENDING_COLORS.today
-      : d > app.today ? PENDING_COLORS.ahead : null
+    const logged = isSelected ? kcalValue.value : stored?.calories ?? null
+    const free = logged == null && stored ? (isSelected ? recommended.value : recommendedOf(stored, stored.isCheatDay)) : null
+    const s = logged == null ? undefined : saved.value.get(d)
+    const status = !s ? null : s.gap <= 0 ? 'under' : s.owed ? 'over' : 'balanced'
+    const colors = isSelected || logged == null ? null
+      : status ? CALENDAR_COLORS.day[status]
+      : d === app.today ? PENDING_COLORS.today : PENDING_COLORS.ahead
     return {
-      date: d, name: `${weekdayShort(d)} ${Number(d.slice(8))}`,
-      kcal: String(logged ?? plan ?? '–'),
-      planned: !selected && logged == null && plan != null,
+      date: d, name: dayLabel(d),
+      kcal: String(logged ?? free ?? '–'),
+      gap: s ? (s.owed ? `${s.owed} owed` : signed(s.gap)) : free != null ? 'rec.' : '',
+      bar: s?.owed && s.paidBack ? Math.round((s.paidBack / (s.paidBack + s.owed)) * 100) : null,
+      recommended: !isSelected && free != null,
       style: colors ? { background: colors[0], color: colors[1], borderColor: colors[2] ?? 'transparent' } : undefined,
     }
   })
@@ -282,11 +316,11 @@ function stepKg(delta: number) {
   kgBackup.value = ''
 }
 
-// The plan and the last weight are only placeholders. Clicking into an empty box fills it in as a starting
+// The recommendation and the last weight are only placeholders. Clicking into an empty box fills it in as a starting
 // point (selected, so typing replaces it); saving without touching it saves nothing.
-function fillPlanned(e: Event) {
-  if (!kcalEmpty.value || kcalBackup.value !== '' || budget.value == null) return
-  kcalText.value = String(budget.value)
+function fillRecommended(e: Event) {
+  if (!kcalEmpty.value || kcalBackup.value !== '' || recommended.value == null) return
+  kcalText.value = String(recommended.value)
   selectAll(e)
 }
 function fillLastWeight(e: Event) {
@@ -320,8 +354,8 @@ function fill() {
   kgText.value = shownWeight(d.weightKg)
   cheat.value = d.isCheatDay
   note.value = d.notes ?? ''
-  // A day with no calories starts at its target, unless it has a plan: that one is the placeholder.
-  kcalText.value = d.calories != null ? String(d.calories) : budget.value == null && target.value != null ? String(target.value) : ''
+  // A day with no calories starts at its target, unless it has a recommendation: that one is the placeholder.
+  kcalText.value = d.calories != null ? String(d.calories) : recommended.value == null && target.value != null ? String(target.value) : ''
   focusCalories()
 }
 
@@ -396,10 +430,17 @@ function close() { sheet.close() }
 .week .box { height: auto; min-height: 44px; font-size: 20px; }
 .box { border: 1px solid #d1d5db; border-radius: 8px; background: #fff; font-size: 20px; color: #374151; }
 .box:hover { background: #f3f4f6; }
-.day { min-height: 62px; border-radius: 8px; border: 1px solid #e5e7eb; background: #fff; color: #1f2937; font: inherit; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+.day { position: relative; min-height: 68px; border-radius: 8px; border: 1px solid #e5e7eb; background: #fff; color: #1f2937; font: inherit; display: flex; flex-direction: column; align-items: center; justify-content: center; }
 .day .dn { font-weight: 600; }
 .day .dk { font-size: 13px; }
-.day.plan { border: 1px dashed #9ca3af; color: #6b7280; }
+.day .dg { font-size: 11.5px; white-space: nowrap; min-height: 16px; }
+.day.rec { border: 1px dashed #9ca3af; color: #6b7280; }
+.paid { position: absolute; left: 8px; right: 8px; bottom: 3px; height: 4px; border-radius: 2px; overflow: hidden; background: #ff2056; }
+.paid i { display: block; height: 100%; background: #ffb900; }
+.pills { display: flex; flex-wrap: wrap; gap: 6px; }
+.pill { padding: 2px 10px; border-radius: 999px; font-size: 12.5px; font-weight: 600; }
+.pill.rec { border: 1px dashed #9ca3af; color: #4b5563; }
+.pill.tgt { background: #e0f2fe; color: #075985; }
 .day[aria-pressed='true'] { background: #0369a1; border-color: #0369a1; color: #fff; }
 button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid #0284c7; outline-offset: 2px; }
 .cols { display: flex; flex-direction: column; gap: 12px; }
@@ -418,9 +459,9 @@ label { font-weight: 600; }
 .stepper input:focus { border: 2px solid #0369a1; outline: none; }
 .quick { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .quick button { height: 44px; border: 1px solid #d1d5db; border-radius: 8px; background: #f9fafb; font: inherit; font-weight: 600; color: #1f2937; }
-.left { margin: 0; font-weight: 600; min-height: 21px; }
+.hint { margin: 0; min-height: 21px; }
+.hint strong { color: #007a55; }
 .invalid { margin: 0; font-weight: 600; color: #c70036; }
-.after { margin: 0; color: #4b5563; min-height: 21px; }
 .cheat-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 48px; border-top: 1px solid #e5e7eb; border-bottom: 1px solid #e5e7eb; padding: 6px 0; font-weight: 400; cursor: pointer; }
 .cheat-row strong { font-weight: 600; }
 .cheat-row input { width: 24px; height: 24px; accent-color: #0369a1; }

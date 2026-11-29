@@ -15,7 +15,7 @@ public interface IStatsService
     Task<TdeeStatsDto> TdeeAsync(int days, DateOnly today);
     Task<GoalStatusDto?> GoalStatusAsync(DateOnly today);
     Task<List<WeightPointDto>> WeightsAsync(DateOnly from, DateOnly today);
-    Task<List<BudgetByWindowDto>> BudgetByWindowAsync(DateOnly today);
+    Task<WeekSummaryDto> WeekAsync(DateOnly monday, DateOnly today);
     Task<LogWeekDto> LogWeekAsync(DateOnly date, DateOnly today);
 }
 
@@ -35,12 +35,13 @@ public class StatsService(AppDbContext db) : IStatsService
         var data = new StatsData
         {
             Today = today,
-            Window = Math.Clamp(settings.AveragingWeeks, 1, 5),
+            MinimumKcal = settings.MinimumKcal,
             Days = logs.ToDictionary(l => l.Date, l => new DayData(
                 l.Date, l.WeightKg is null ? null : (double)l.WeightKg, l.CaloriesKcal, l.CaloriesSetOn, l.IsCheatDay, l.Notes)),
             Targets = targets.Select(t => (t.EffectiveFrom, t.TargetCalories)).ToList(),
             Tdees = tdees.Select(t => (t.EffectiveFrom, t.Kcal)).ToList(),
             Goal = latest is null ? null : new GoalSpan(latest.StartDate, latest.EndedOn ?? latest.TargetDate),
+            Goals = goals.Select(g => new GoalDates(g.StartDate, g.EndedOn)).ToList(),
         };
         return new Loaded(new StatsCalculator(data), settings, goals);
     }
@@ -54,30 +55,21 @@ public class StatsService(AppDbContext db) : IStatsService
         var activeGoal = goals.FirstOrDefault(g => g.EndedOn is null);
 
         var wk = c.Week(monday);
-        var week = ToDto(c, wk, PreviousWeekWeight(c, monday), c.WeekStatusOf(monday));
+        var numbered = NumberedGoals(goals);
+        var week = ToDto(c, numbered, wk, PreviousWeekWeight(c, monday));
         var goalStatus = GoalFor(goals, c);
 
-        // Budget
-        int? eaten = c.Calories(today);
-        var budget = c.Budget();
-        BudgetDto? budgetDto = null;
-        int? expectedDeficit = null;
-        if (budget is not null)
+        // Today and what is owed
+        TodayDto? day = null;
+        PayingBackDto? payingBack = null;
+        if (c.Target(today) is { } target)
         {
-            // Logged days plus the plan. A day nobody logged is left out, as everywhere else: counting it as
-            // 0 kcal would lower the average and add a whole day's TDEE to the deficit.
-            var logged = c.Logged(monday, today.AddDays(-1));
-            var counted = logged.Concat(budget.Days.Keys).ToList();
-            var expectedTotal = logged.Sum(d => c.Calories(d)!.Value)
-                                + budget.Days.Sum(p => p.Key == today ? eaten ?? p.Value : p.Value);
-            if (counted.All(d => c.Tdee(d) is not null)) expectedDeficit = counted.Sum(d => c.Tdee(d)!.Value) - expectedTotal;
+            c.Ledger().TryGetValue(today, out var saved);
+            day = new TodayDto(c.Calories(today), target, c.RecommendIfFree(today)!.Kcal, saved?.PaidBack ?? 0, saved?.Owed ?? 0);
 
-            budgetDto = new BudgetDto(
-                budget.TodayBudget, budget.PerDay, eaten, eaten is null ? null : budget.TodayBudget - eaten.Value,
-                wk.AvgCalories is null ? null : Rnd(wk.AvgCalories.Value), wk.AvgTarget is null ? null : Rnd(wk.AvgTarget.Value),
-                Rnd((double)expectedTotal / counted.Count), expectedDeficit, budget.ReachesTarget,
-                budget.Days.Select(p => new PlannedDayDto(Fmt(p.Key), p.Value, budget.UserLogged.Contains(p.Key))).ToList(),
-                budget.FutureDays.Select(p => new PlannedDayDto(Fmt(p.Key), p.Value, c.Calories(p.Key) is not null)).ToList());
+            var all = c.CurrentSaving();
+            var next = c.NextDayToSave() is { } n ? new NextDayDto(Fmt(n), c.Ledger()[n].PaidBack, c.Ledger()[n].Gap) : null;
+            payingBack = new PayingBackDto(all.Owed, all.OwedDays, all.PaidBack, all.Spare, all.SpareDays, next);
         }
 
         // Streak
@@ -91,6 +83,7 @@ public class StatsService(AppDbContext db) : IStatsService
         }).ToList();
 
         // Deficits
+        var expectedDeficit = c.Target(today) is null ? null : c.ExpectedDeficit(monday);
         var weekly = new WeeklyDeficitDto(wk.Deficit, wk.Deficit / KcalPerKg, expectedDeficit,
             expectedDeficit is null ? null : expectedDeficit / KcalPerKg, wk.LoggedDays);
         OverallDeficitDto overall;
@@ -118,8 +111,8 @@ public class StatsService(AppDbContext db) : IStatsService
                 ? Math.Round((double)activeGoal.TargetWeightKg / Math.Pow(settings.HeightCm.Value / 100.0, 2), 1) : null);
 
         return new DashboardStatsDto(
-            Fmt(today), c.Data.Days.Count > 0 ? Fmt(c.Data.Days.Keys.Min()) : null, c.Window, c.CalorieTarget(today), c.Tdee(today), budgetDto, week,
-            new StreakDto(streak.Days, streak.NextGap, rows),
+            Fmt(today), FirstDate(c), c.CalorieTarget(today), c.Tdee(today), day, payingBack, week,
+            new StreakDto(streak.Days, streak.NextGap, streak.BlockedBy is { } blocked ? Fmt(blocked) : null, rows),
             new DeficitsDto(weekly, overall), weightDto,
             goalStatus,
             WeightSeries(c, activeGoal?.StartDate ?? today.AddDays(-90)),
@@ -146,17 +139,6 @@ public class StatsService(AppDbContext db) : IStatsService
 
         return new TargetComparisonDto(target, tdee, tDef, tDef is { } d1 ? Pace(d1) : null,
             avg, l4Def, l4Def is { } d2 ? Pace(d2) : null, onTime);
-    }
-
-    /// <summary>Today's budget for each averaging window, so settings can preview what a window changes.</summary>
-    public async Task<List<BudgetByWindowDto>> BudgetByWindowAsync(DateOnly today)
-    {
-        var (c, _, _) = await LoadAsync(today);
-        return Enumerable.Range(1, 5).Select(w =>
-        {
-            var calc = new StatsCalculator(c.Data.WithWindow(w));
-            return new BudgetByWindowDto(w, calc.Budget()?.PerDay);
-        }).ToList();
     }
 
     public async Task<List<WeightPointDto>> WeightsAsync(DateOnly from, DateOnly today)
@@ -187,30 +169,57 @@ public class StatsService(AppDbContext db) : IStatsService
 
     public async Task<CalendarDto> CalendarAsync(DateOnly from, DateOnly to, DateOnly today)
     {
-        var (c, _, _) = await LoadAsync(today);
-        var budget = c.Budget();
-
-        CalendarDayDto Day(DateOnly d)
-        {
-            c.Data.Days.TryGetValue(d, out var day);
-            return new CalendarDayDto(
-                Fmt(d), day?.Calories, c.Target(d), Status(c.DayStatus(d)), Planned(budget, d),
-                d > today && day?.Calories is not null, c.InGoal(d), day?.WeightKg, day?.IsCheatDay ?? false, day?.Notes);
-        }
+        var (c, _, goals) = await LoadAsync(today);
+        var numbered = NumberedGoals(goals);
 
         var weeks = new List<CalendarWeekDto>();
-        for (var m = MondayOf(from); m <= to; m = m.AddDays(7)) weeks.Add(WeekDto(c, m));
+        for (var m = MondayOf(from); m <= to; m = m.AddDays(7)) weeks.Add(WeekDto(c, numbered, m));
 
         var months = new List<CalendarMonthDto>();
         for (var m = new DateOnly(from.Year, from.Month, 1); m <= to; m = m.AddMonths(1))
-            months.Add(new CalendarMonthDto(m.ToString("yyyy-MM", CultureInfo.InvariantCulture), MonthDto(c, m)));
+            months.Add(new CalendarMonthDto(m.ToString("yyyy-MM", CultureInfo.InvariantCulture), MonthDto(c, numbered, m)));
 
-        return new CalendarDto(Fmt(today), Day(today), Range(from, to).Select(Day).ToList(), weeks, months);
+        return new CalendarDto(Fmt(today), DayDto(c, today), Range(from, to).Select(d => DayDto(c, d)).ToList(), weeks, months, numbered,
+            WeekDto(c, numbered, MondayOf(today)));
     }
 
-    private static int? Planned(BudgetResult? budget, DateOnly d) =>
-        budget is null ? null
-        : budget.Days.TryGetValue(d, out var kcal) || budget.FutureDays.TryGetValue(d, out kcal) ? kcal : null;
+    private static CalendarDayDto DayDto(StatsCalculator c, DateOnly d)
+    {
+        c.Data.Days.TryGetValue(d, out var day);
+        c.Ledger().TryGetValue(d, out var saved);
+        var target = c.Target(d);
+        var recommended = c.Recommend(d);
+        double? change = day?.WeightKg is { } kg
+            && c.Data.Days.Values.Where(x => x.WeightKg is not null && x.Date < d).MaxBy(x => x.Date) is { } before
+            ? kg - before.WeightKg!.Value : null;
+        var previous = c.CalorieTarget(d.AddDays(-1));
+        return new CalendarDayDto(
+            Fmt(d), day?.Calories, target, Status(c.DayStatus(d)), c.InGoal(d),
+            d > c.Today && day?.Calories is not null, saved?.Gap, saved?.PaidBack ?? 0, saved?.Owed ?? 0,
+            c.Span(d) == c.Span(c.Today), recommended?.Kcal, recommended?.PaysBack, day?.WeightKg, change,
+            day?.IsCheatDay ?? false, day?.Notes,
+            previous is not null && c.CalorieTarget(d) is { } now && now != previous ? previous : null);
+    }
+
+    /// <summary>
+    /// Goals by start date. One ends when it was ended, at the latest the day before the next one starts; a goal
+    /// replaced the day it started has no days and is left out.
+    /// </summary>
+    private static List<GoalSpanDto> NumberedGoals(List<Goal> goals)
+    {
+        var ordered = goals.OrderBy(g => g.StartDate).ThenBy(g => g.CreatedAt).ToList();
+        return ordered.Select((g, i) =>
+            {
+                var end = g.EndedOn;
+                if (i + 1 < ordered.Count && (end is null || end >= ordered[i + 1].StartDate)) end = ordered[i + 1].StartDate.AddDays(-1);
+                return (Goal: g, End: end);
+            })
+            .Where(x => x.End is null || x.End >= x.Goal.StartDate)
+            .Select((x, i) => new GoalSpanDto(
+                i + 1, Fmt(x.Goal.StartDate), x.End is { } end ? Fmt(end) : null,
+                x.Goal.TargetDate is { } date ? Fmt(date) : null, x.Goal.TargetWeightKg, x.Goal.Kind.ToString()))
+            .ToList();
+    }
 
     // ── Log sheet ────────────────────────────────────────────────────────────
 
@@ -219,27 +228,30 @@ public class StatsService(AppDbContext db) : IStatsService
     {
         var (c, _, _) = await LoadAsync(today);
         var monday = MondayOf(date);
-        var budget = c.Budget();
         var weighIns = c.Data.Days.Values.Where(x => x.WeightKg is not null).OrderByDescending(x => x.Date).ToList();
 
         var days = Range(monday, monday.AddDays(6)).Select(d =>
         {
             c.Data.Days.TryGetValue(d, out var day);
             return new LogDayDto(
-                Fmt(d), day?.Calories, day?.WeightKg, day?.Notes, day?.IsCheatDay ?? false, Status(c.DayStatus(d)),
-                Planned(budget, d), c.CalorieTarget(d), c.Tdee(d), weighIns.FirstOrDefault(x => x.Date < d)?.WeightKg);
+                Fmt(d), day?.Calories, day?.WeightKg, day?.Notes, day?.IsCheatDay ?? false, c.Span(d),
+                c.RecommendIfFree(d, asPlainDay: true)?.Kcal, c.CalorieTarget(d), c.Tdee(d),
+                weighIns.FirstOrDefault(x => x.Date < d)?.WeightKg);
         }).ToList();
 
-        var others = budget?.Days.Keys.Count(d => d != today && !budget.UserLogged.Contains(d));
-        return new LogWeekDto(Fmt(monday), days, budget is not null && monday == MondayOf(today)
-            ? new WeekPoolDto(budget.TodayExact, budget.Pool, others!.Value) : null);
+        var spans = days.Select(d => d.Span).ToHashSet();
+        var ledger = c.Ledger().Where(p => spans.Contains(p.Value.Span)).OrderBy(p => p.Key)
+            .Select(p => new LedgerDayDto(Fmt(p.Key), c.Calories(p.Key)!.Value, c.Target(p.Key)!.Value, p.Value.Span)).ToList();
+
+        return new LogWeekDto(Fmt(monday), days, ledger);
     }
 
     // ── Average calories chart ───────────────────────────────────────────────
 
     public async Task<List<PeriodDto>> PeriodsAsync(string unit, int count, DateOnly today)
     {
-        var (c, _, _) = await LoadAsync(today);
+        var (c, _, goals) = await LoadAsync(today);
+        var numbered = NumberedGoals(goals);
         count = Math.Clamp(count, 1, 60);
         var result = new List<PeriodDto>();
 
@@ -247,41 +259,61 @@ public class StatsService(AppDbContext db) : IStatsService
         {
             var current = new DateOnly(today.Year, today.Month, 1);
             for (var i = count - 1; i >= 0; i--)
-                result.Add(MonthDto(c, current.AddMonths(-i)));
+                result.Add(MonthDto(c, numbered, current.AddMonths(-i)));
         }
         else
         {
             var monday = MondayOf(today);
             for (var i = count - 1; i >= 0; i--)
-                result.Add(WeekDto(c, monday.AddDays(-7 * i)).Figures);
+                result.Add(WeekDto(c, numbered, monday.AddDays(-7 * i)).Figures);
         }
         return result;
     }
 
-    // ── Month summary ────────────────────────────────────────────────────────
+    // ── Week and month summaries ─────────────────────────────────────────────
 
     public async Task<MonthSummaryDto> MonthAsync(DateOnly firstOfMonth, DateOnly today)
     {
-        var (c, _, _) = await LoadAsync(today);
+        var (c, _, goals) = await LoadAsync(today);
+        var numbered = NumberedGoals(goals);
         var last = firstOfMonth.AddMonths(1).AddDays(-1);
-        var figures = MonthDto(c, firstOfMonth);
 
         var weeks = new List<CalendarWeekDto>();
-        for (var m = MondayOf(firstOfMonth); m <= last; m = m.AddDays(7)) weeks.Add(WeekDto(c, m));
+        for (var m = MondayOf(firstOfMonth); m <= last; m = m.AddDays(7)) weeks.Add(WeekDto(c, numbered, m));
 
-        var prev = c.Period(firstOfMonth.AddMonths(-1), firstOfMonth.AddDays(-1));
-        var inMonth = Range(firstOfMonth, last).Where(d => c.Data.Days.ContainsKey(d)).Select(d => c.Data.Days[d]).ToList();
-        var weighed = inMonth.Where(d => d.WeightKg is not null).OrderBy(d => d.Date).ToList();
+        var (cheatDays, startKg, endKg, tdee) = SummaryFigures(c, firstOfMonth, last);
+        return new MonthSummaryDto(
+            firstOfMonth.ToString("yyyy-MM", CultureInfo.InvariantCulture), MonthDto(c, numbered, firstOfMonth),
+            cheatDays, startKg, endKg, weeks, tdee, Range(firstOfMonth, last).Select(d => DayDto(c, d)).ToList(),
+            numbered, FirstDate(c), LastDate(c));
+    }
 
-        // The default period ending that month (or today, for the running month)
-        var end = last < today ? last : today;
+    public async Task<WeekSummaryDto> WeekAsync(DateOnly monday, DateOnly today)
+    {
+        var (c, _, goals) = await LoadAsync(today);
+        var numbered = NumberedGoals(goals);
+        monday = MondayOf(monday);
+        var last = monday.AddDays(6);
+        var week = WeekDto(c, numbered, monday);
+
+        var (cheatDays, startKg, endKg, tdee) = SummaryFigures(c, monday, last);
+        return new WeekSummaryDto(
+            week.Monday, week.IsoWeek, week.IsoYear, week.Figures, cheatDays, startKg, endKg, tdee,
+            Range(monday, last).Select(d => DayDto(c, d)).ToList(), numbered, FirstDate(c), LastDate(c));
+    }
+
+    private static (int CheatDays, double? StartKg, double? EndKg, TdeeEstimateDto? Tdee) SummaryFigures(
+        StatsCalculator c, DateOnly from, DateOnly to)
+    {
+        var inRange = Range(from, to).Where(c.Data.Days.ContainsKey).Select(d => c.Data.Days[d]).ToList();
+        var weighed = inRange.Where(d => d.WeightKg is not null).OrderBy(d => d.Date).ToList();
+
+        // The default period ending with this one (or today, for the running one)
+        var end = to < c.Today ? to : c.Today;
         var est = c.TdeeEstimate(DefaultTdeeDays, end).Estimate;
 
-        return new MonthSummaryDto(
-            firstOfMonth.ToString("yyyy-MM", CultureInfo.InvariantCulture), figures, last.Day,
-            inMonth.Count(d => d.IsCheatDay && c.IsLogged(d.Date)),
-            prev.AvgWeightKg, weighed.FirstOrDefault()?.WeightKg, weighed.LastOrDefault()?.WeightKg,
-            weeks, est is null ? null : ToDto(est));
+        return (inRange.Count(d => d.IsCheatDay && c.IsLogged(d.Date)),
+            weighed.FirstOrDefault()?.WeightKg, weighed.LastOrDefault()?.WeightKg, est is null ? null : ToDto(est));
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────
@@ -290,28 +322,40 @@ public class StatsService(AppDbContext db) : IStatsService
 
     private static string? Status(WeekStatus? s) => s?.ToString().ToLowerInvariant();
 
+    private static string? FirstDate(StatsCalculator c) => c.Data.Days.Count > 0 ? Fmt(c.Data.Days.Keys.Min()) : null;
+
+    private static string LastDate(StatsCalculator c) => Fmt(c.LastDay > c.Today ? c.LastDay : c.Today);
+
     private static double? PreviousWeekWeight(StatsCalculator c, DateOnly monday) => c.Week(monday.AddDays(-7)).AvgWeightKg;
 
-    private static PeriodDto ToDto(StatsCalculator c, PeriodStats p, double? previousWeight, WeekStatus? status, bool? inGoal = null) =>
-        new(Fmt(p.From), Fmt(p.To), p.LoggedDays,
+    private static PeriodDto ToDto(StatsCalculator c, List<GoalSpanDto> goals, PeriodStats p, double? previousWeight)
+    {
+        var logged = c.Logged(p.From, p.To).Where(d => c.Target(d) is not null).ToList();
+        var s = c.Saving(p.From, p.To);
+        string from = Fmt(p.From), to = Fmt(p.To);
+        return new(from, to, p.LoggedDays,
             p.AvgCalories is null ? null : Rnd(p.AvgCalories.Value),
             p.AvgTarget is null ? null : Rnd(p.AvgTarget.Value),
             p.Gap, p.Deficit, p.Deficit / KcalPerKg, p.AvgWeightKg,
             p.AvgWeightKg is { } a && previousWeight is { } b ? a - b : null,
-            p.WeighIns, Status(status), inGoal ?? c.InGoal(p.From, p.To));
-
-    private static CalendarWeekDto WeekDto(StatsCalculator c, DateOnly monday)
-    {
-        var figures = ToDto(c, c.Week(monday), PreviousWeekWeight(c, monday), c.WeekStatusOf(monday));
-        return new CalendarWeekDto(Fmt(monday), ISOWeek.GetWeekOfYear(monday.ToDateTime(TimeOnly.MinValue)),
-            ISOWeek.GetYear(monday.ToDateTime(TimeOnly.MinValue)), figures);
+            p.WeighIns, Status(c.PeriodStatus(p.From, p.To)), c.InGoal(p.From, p.To),
+            c.Logged(p.From, p.To).Sum(d => c.Calories(d)!.Value), logged.Sum(d => c.Target(d)!.Value),
+            new SavingDto(s.TotalSpared, s.Spare, s.SpareDays, s.PaidBack, s.Owed, s.OwedDays, s.CurrentGoal),
+            // ISO dates compare as text.
+            goals.Where(g => string.CompareOrdinal(g.Start, to) <= 0 && (g.End is null || string.CompareOrdinal(g.End, from) >= 0))
+                .Select(g => g.Number).ToList());
     }
 
-    private static PeriodDto MonthDto(StatsCalculator c, DateOnly first)
+    private static CalendarWeekDto WeekDto(StatsCalculator c, List<GoalSpanDto> goals, DateOnly monday) =>
+        new(Fmt(monday), ISOWeek.GetWeekOfYear(monday.ToDateTime(TimeOnly.MinValue)),
+            ISOWeek.GetYear(monday.ToDateTime(TimeOnly.MinValue)),
+            ToDto(c, goals, c.Week(monday), PreviousWeekWeight(c, monday)));
+
+    private static PeriodDto MonthDto(StatsCalculator c, List<GoalSpanDto> goals, DateOnly first)
     {
         var last = first.AddMonths(1).AddDays(-1);
         var prev = c.Period(first.AddMonths(-1), first.AddDays(-1));
-        return ToDto(c, c.Period(first, last), prev.AvgWeightKg, c.MonthStatus(first));
+        return ToDto(c, goals, c.Period(first, last), prev.AvgWeightKg);
     }
 
     internal static TdeeEstimateDto ToDto(TdeeEstimateResult e) =>

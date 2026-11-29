@@ -30,7 +30,8 @@ export interface SaveDayRequest {
 export interface UserSettings {
   heightCm: number | null
   preferredUnit: WeightUnit
-  averagingWeeks: number
+  /** Recommended calories never go below this. */
+  minimumKcal: number
 }
 
 export interface CalorieGoal {
@@ -84,6 +85,20 @@ export interface TdeeEntry {
 
 // ── Stats (all computed server-side) ──────────────────────────────────────
 
+/** What a period spared, paid back and owes, in one goal. */
+export interface Saving {
+  /** Everything eaten under target. */
+  totalSpared: number
+  /** The part of it not used to pay anything, on `spareDays` days. */
+  spare: number
+  spareDays: number
+  paidBack: number
+  owed: number
+  owedDays: number
+  /** False when the figures are those of an older goal. */
+  currentGoal: boolean
+}
+
 export interface Period {
   from: string
   to: string
@@ -98,29 +113,21 @@ export interface Period {
   weighIns: number
   status: Status | null
   inGoal: boolean
+  totalCalories: number
+  totalTarget: number
+  saving: Saving
+  /** Numbers of the goals the period touches. */
+  goals: number[]
 }
 
-export interface PlannedDay {
-  date: string
-  kcal: number
-  userLogged: boolean
-}
-
-export interface Budget {
-  todayBudget: number
-  /** Budget of the days to come, today included until it is logged. */
-  perDay: number
-  eatenToday: number | null
-  todayLeft: number | null
-  averageSoFar: number | null
-  avgTargetSoFar: number | null
-  expectedAverage: number
-  expectedDeficitKcal: number | null
-  /** False when even this plan leaves the averaging window over target. */
-  reachesTarget: boolean
-  days: PlannedDay[]
-  /** The next weeks, planned the same way (as far as the averaging window reaches). */
-  futureDays: PlannedDay[]
+export interface GoalSpan {
+  number: number
+  start: string
+  /** Its last day; null while it runs. */
+  end: string | null
+  goalDate: string | null
+  targetWeightKg: number
+  kind: GoalKind
 }
 
 export interface StreakRow {
@@ -158,12 +165,28 @@ export interface DashboardStats {
   today: string
   /** The oldest day with anything logged. */
   firstLog: string | null
-  averagingWeeks: number
   calorieTarget: number | null
   tdee: number | null
-  budget: Budget | null
+  /** Today as its tile shows it. Null without a calorie target, like `payingBack`. */
+  day: {
+    eaten: number | null
+    target: number
+    /** Once today is logged, what it would be if it were not. */
+    recommended: number
+    paidBack: number
+    owed: number
+  } | null
+  /** The current goal. */
+  payingBack: {
+    owed: number
+    owedDays: number
+    paidBack: number
+    spare: number
+    spareDays: number
+    next: { date: string; paidBack: number; over: number } | null
+  } | null
   week: Period
-  streak: { days: number; nextGap: number | null; rows: StreakRow[] }
+  streak: { days: number; nextGap: number | null; blockedBy: string | null; rows: StreakRow[] }
   deficits: {
     weekly: { kcal: number; kg: number; expectedKcal: number | null; expectedKg: number | null; loggedDays: number }
     overall: { kcal: number; kg: number; gapKcal: number; loggedDays: number; totalDays: number; since: string; sinceGoalStart: boolean }
@@ -184,12 +207,25 @@ export interface CalendarDay {
   calories: number | null
   target: number | null
   status: Status | null
-  planned: number | null
-  plannedLogged: boolean
   inGoal: boolean
+  loggedAhead: boolean
+  /** Calories minus the day's target. */
+  gap: number | null
+  paidBack: number
+  owed: number
+  /** In today's goal: what it owes can still be paid back. */
+  currentGoal: boolean
+  /** Only for days from today nobody logged. */
+  recommended: number | null
+  /** How far under the target the recommendation is. */
+  paysBack: number | null
   weightKg: number | null
+  /** Against the weigh-in before it. */
+  weightChangeKg: number | null
   isCheatDay: boolean
   notes: string | null
+  /** Set on the day the calorie target changed. */
+  previousTarget: number | null
 }
 
 /** One day as the log sheet edits it. */
@@ -199,8 +235,9 @@ export interface LogDay {
   weightKg: number | null
   notes: string | null
   isCheatDay: boolean
-  status: Status | null
-  planned: number | null
+  span: number
+  /** From today on: what a day that isn't a cheat day gets (if free, for a day logged ahead). */
+  recommended: number | null
   /** The plain target, whether or not the day is a cheat day. */
   calorieTarget: number | null
   tdee: number | null
@@ -208,11 +245,19 @@ export interface LogDay {
   lastWeightKg: number | null
 }
 
+/** A logged day with a target, as saving days sees it. */
+export interface LedgerDay {
+  date: string
+  calories: number
+  target: number
+  span: number
+}
+
 export interface LogWeek {
   monday: string
   days: LogDay[]
-  /** Only for the current week: what today and the other free days share. */
-  thisWeek: { todayBudget: number; pool: number; otherDays: number } | null
+  /** Every logged day of the goals the week touches. */
+  ledger: LedgerDay[]
 }
 
 export interface CalendarWeek {
@@ -229,6 +274,9 @@ export interface Calendar {
   days: CalendarDay[]
   weeks: CalendarWeek[]
   months: { month: string; figures: Period }[]
+  goals: GoalSpan[]
+  /** The current week, also when it is outside the range. */
+  todayWeek: CalendarWeek
 }
 
 export interface TdeeEstimate {
@@ -257,16 +305,30 @@ export interface TdeeStats {
   diet: { lostKg: number; rows: { key: string; label: string; kcal: number }[]; footer: string } | null
 }
 
-export interface MonthSummary {
-  month: string
+/** What both summaries show. */
+export interface Summary {
   figures: Period
-  daysInMonth: number
   cheatDays: number
-  previousAvgWeightKg: number | null
   startWeightKg: number | null
   endWeightKg: number | null
-  weeks: CalendarWeek[]
   tdee: TdeeEstimate | null
+  days: CalendarDay[]
+  goals: GoalSpan[]
+  /** The summaries go from the oldest log... */
+  firstDate: string | null
+  /** ...to today, or the latest day logged ahead. */
+  lastDate: string
+}
+
+export interface MonthSummary extends Summary {
+  month: string
+  weeks: CalendarWeek[]
+}
+
+export interface WeekSummary extends Summary {
+  monday: string
+  isoWeek: number
+  isoYear: number
 }
 
 // ── Integrations ──────────────────────────────────────────────────────────

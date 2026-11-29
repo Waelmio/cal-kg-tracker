@@ -5,13 +5,16 @@ public sealed record DayData(DateOnly Date, double? WeightKg, int? Calories, Dat
 /// <summary>The goal's span on the calendar, used only for the "lighter shade" outside the goal.</summary>
 public sealed record GoalSpan(DateOnly Start, DateOnly? End);
 
+/// <summary>A weight goal's dates: saving days never crosses the start of one.</summary>
+public sealed record GoalDates(DateOnly Start, DateOnly? EndedOn);
+
 /// <summary>Everything the calculations need, in memory. The calculator never touches the database.</summary>
 public sealed class StatsData
 {
     public required DateOnly Today { get; init; }
 
-    /// <summary>Weeks the target is averaged over (1 to 5).</summary>
-    public int Window { get; init; } = 2;
+    /// <summary>Recommendations never go below this (unless the target itself does).</summary>
+    public int MinimumKcal { get; init; } = Models.UserSettings.DefaultMinimumKcal;
 
     public required IReadOnlyDictionary<DateOnly, DayData> Days { get; init; }
 
@@ -21,10 +24,14 @@ public sealed class StatsData
     /// <summary>TDEE values by the day they take effect, ascending.</summary>
     public IReadOnlyList<(DateOnly From, int Kcal)> Tdees { get; init; } = [];
 
+    /// <summary>The current goal.</summary>
     public GoalSpan? Goal { get; init; }
 
-    public StatsData WithWindow(int window) => new()
+    /// <summary>All goals.</summary>
+    public IReadOnlyList<GoalDates> Goals { get; init; } = [];
+
+    public StatsData WithDays(IReadOnlyDictionary<DateOnly, DayData> days) => new()
     {
-        Today = Today, Window = window, Days = Days, Targets = Targets, Tdees = Tdees, Goal = Goal,
+        Today = Today, MinimumKcal = MinimumKcal, Days = days, Targets = Targets, Tdees = Tdees, Goal = Goal, Goals = Goals,
     };
 }

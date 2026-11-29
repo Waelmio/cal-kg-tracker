@@ -13,10 +13,10 @@ public record CreateTdeeEntryDto(
 public record ExportSettingsDto(
     int? HeightCm,
     string PreferredUnit,
-    int AveragingWeeks = 2,
+    int MinimumKcal = UserSettings.DefaultMinimumKcal,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? TdeeKcal = null);
 
-/// <summary>Export format. <c>Version</c> is 2 from the redesign on; absent (null) in older exports.</summary>
+/// <summary>Export format. <c>Version</c> is 3 (2 had the averaging window instead of the minimum); absent (null) before the redesign.</summary>
 public record ExportImportDto(
     ExportSettingsDto Settings,
     List<DailyLogDto> DailyLogs,

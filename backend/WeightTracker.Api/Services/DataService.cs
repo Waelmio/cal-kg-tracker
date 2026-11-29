@@ -7,7 +7,7 @@ namespace WeightTracker.Api.Services;
 
 public class DataService(AppDbContext db) : IDataService
 {
-    public const int CurrentVersion = 2;
+    public const int CurrentVersion = 3;
 
     public async Task<ExportImportDto> ExportAsync()
     {
@@ -18,7 +18,7 @@ public class DataService(AppDbContext db) : IDataService
         var tdeeEntries = await db.TdeeEntries.OrderBy(t => t.EffectiveFrom).ThenBy(t => t.Id).ToListAsync();
 
         return new ExportImportDto(
-            new ExportSettingsDto(settings.HeightCm, settings.PreferredUnit, settings.AveragingWeeks),
+            new ExportSettingsDto(settings.HeightCm, settings.PreferredUnit, settings.MinimumKcal),
             logs.Select(l => new DailyLogDto(0, l.Date.ToString("yyyy-MM-dd"), l.WeightKg, l.CaloriesKcal, l.Notes, l.IsCheatDay, l.CreatedAt, l.UpdatedAt, l.CaloriesSetOn, l.CaloriesSource, l.WeightSource)).ToList(),
             goals.Select(g => new GoalDto(0, g.TargetWeightKg, g.TargetDate, g.StartingWeightKg, g.StartDate, g.Notes, g.CreatedAt, g.Kind, g.EndedOn, g.EndReason)).ToList(),
             calorieGoals.Select(g => new CalorieGoalDto(0, g.TargetCalories, g.CreatedAt, g.EffectiveFrom)).ToList(),
@@ -41,7 +41,7 @@ public class DataService(AppDbContext db) : IDataService
         if (s is null) { s = new UserSettings { Id = 1 }; db.UserSettings.Add(s); }
         s.HeightCm = null;
         s.PreferredUnit = "kg";
-        s.AveragingWeeks = 2;
+        s.MinimumKcal = UserSettings.DefaultMinimumKcal;
 
         await db.SaveChangesAsync();
     }
@@ -129,7 +129,7 @@ public class DataService(AppDbContext db) : IDataService
         if (s is null) { s = new UserSettings { Id = 1 }; db.UserSettings.Add(s); }
         s.HeightCm = dto.Settings.HeightCm;
         s.PreferredUnit = dto.Settings.PreferredUnit;
-        s.AveragingWeeks = dto.Settings.AveragingWeeks is >= 1 and <= 5 ? dto.Settings.AveragingWeeks : 2;
+        s.MinimumKcal = dto.Settings.MinimumKcal is >= 0 and <= 10000 ? dto.Settings.MinimumKcal : UserSettings.DefaultMinimumKcal;
 
         await db.SaveChangesAsync();
     }
