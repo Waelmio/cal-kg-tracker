@@ -8,26 +8,30 @@ import { useLogWeeksStore } from '../../stores/logWeeks'
 import * as logApi from '../../api/dailyLog'
 import * as statsApi from '../../api/stats'
 import { addDays, mondayOf } from '../../utils/dates'
-import type { LogDay, LogWeek } from '../../types'
+import type { LedgerDay, LogDay, LogWeek } from '../../types'
 
 vi.mock('../../api/dailyLog', () => ({ saveDay: vi.fn(), deleteDay: vi.fn() }))
 vi.mock('../../api/stats', () => ({ getLogWeek: vi.fn() }))
 
-const TODAY = '2026-11-24'   // a Tuesday: five other days are left in the week
+const TODAY = '2026-11-24'   // a Tuesday
 
 const blank = (date: string): LogDay => ({
-  date, calories: null, weightKg: null, notes: null, isCheatDay: false, status: null,
-  planned: date >= TODAY && date <= '2026-11-29' ? 1881 : null, calorieTarget: 1850, tdee: 2350, lastWeightKg: 83.8,
+  date, calories: null, weightKg: null, notes: null, isCheatDay: false, span: 1,
+  recommended: date >= TODAY ? 1700 : null, calorieTarget: 1850, tdee: 2350, lastWeightKg: 83.8,
 })
 
-/** The server's answer for a week: `days` overrides single days. A pool of 6 x 1881 for the current week. */
+/** Logged before the week shown: Monday 16 is 900 over, 750 still owed. */
+const OWING: LedgerDay = { date: '2026-11-16', calories: 2750, target: 1850, span: 1 }
+const PAID: LedgerDay = { date: '2026-11-17', calories: 1700, target: 1850, span: 1 }
+let history: LedgerDay[] = []
+
+/** The server's answer for a week: `days` overrides single days; the ledger follows from them. */
 function week(date: string, days: Record<string, Partial<LogDay>> = {}): LogWeek {
   const monday = mondayOf(date)
-  return {
-    monday,
-    days: Array.from({ length: 7 }, (_, i) => ({ ...blank(addDays(monday, i)), ...days[addDays(monday, i)] })),
-    thisWeek: monday === '2026-11-23' ? { todayBudget: 1881, pool: 11286, otherDays: 5 } : null,
-  }
+  const list = Array.from({ length: 7 }, (_, i) => ({ ...blank(addDays(monday, i)), ...days[addDays(monday, i)] }))
+  const logged = list.filter((d) => d.calories != null && d.calorieTarget != null)
+    .map((d) => ({ date: d.date, calories: d.calories!, target: d.isCheatDay ? d.tdee! : d.calorieTarget!, span: d.span }))
+  return { monday, days: list, ledger: [...history, ...logged] }
 }
 
 async function open(today: Partial<LogDay> = {}, others: Record<string, Partial<LogDay>> = {}, date = TODAY) {
@@ -46,44 +50,44 @@ const q = (sel: string) => document.body.querySelector(sel) as HTMLInputElement
 const click = async (label: string) => { (document.body.querySelector(`[aria-label="${label}"]`) as HTMLElement).click(); await flushPromises() }
 const saveButton = () => Array.from(document.body.querySelectorAll('button')).find((b) => /Save day|Delete entry/.test(b.textContent ?? '')) as HTMLButtonElement
 
-beforeEach(() => { setActivePinia(createPinia()); vi.clearAllMocks() })
+beforeEach(() => { history = []; setActivePinia(createPinia()); vi.clearAllMocks() })
 afterEach(() => { document.body.innerHTML = '' })
 
 describe('LogSheet', () => {
-  it('never prefills a value that could be saved by accident: the plan and the last weight are placeholders', async () => {
+  it('never prefills a value that could be saved by accident: the recommendation and the last weight are placeholders', async () => {
     await open()
     expect(q('#kcal').value).toBe('')
-    expect(q('#kcal').placeholder).toBe('1881')
+    expect(q('#kcal').placeholder).toBe('1700')
     expect(q('#kg').value).toBe('')
     expect(q('#kg').placeholder).toBe('83.8')
     expect(saveButton().textContent).toContain('Save day')     // nothing is stored, so there is nothing to delete
     expect(saveButton().disabled).toBe(true)
   })
 
-  it('starts calories at the target when the day has no planned value', async () => {
-    await open({ planned: null })
+  it('starts calories at the target when the day has no recommendation', async () => {
+    await open({ recommended: null })
     expect(q('#kcal').value).toBe('1850')
     expect(saveButton().disabled).toBe(false)
   })
 
   it('starts a cheat day without a plan at its own target', async () => {
-    await open({ planned: null, isCheatDay: true })
+    await open({ recommended: null, isCheatDay: true })
     expect(q('#kcal').value).toBe('2350')
   })
 
   it('stays empty without a target', async () => {
-    await open({ planned: null, calorieTarget: null })
+    await open({ recommended: null, calorieTarget: null })
     expect(q('#kcal').value).toBe('')
     expect(q('#kcal').placeholder).toBe('Not logged')
   })
 
-  it('fills the plan and the last weight only when their box is clicked', async () => {
+  it('fills the recommendation and the last weight only when their box is clicked', async () => {
     await open()
     q('#kg').click(); await flushPromises()
     expect(q('#kg').value).toBe('83.8')
     expect(q('#kcal').value).toBe('')
     q('#kcal').click(); await flushPromises()
-    expect(q('#kcal').value).toBe('1881')
+    expect(q('#kcal').value).toBe('1700')
   })
 
   it('saves a weight alone, without calories, and calories without a weight', async () => {
@@ -168,60 +172,67 @@ describe('LogSheet', () => {
     await click('0.1 kg more'); expect(q('#kg').value).toBe('83.9')
   })
 
-  it('shows what is left of the budget, and what is over it', async () => {
+  const pills = () => Array.from(document.body.querySelectorAll('.pill')).map((p) => p.textContent)
+
+  it('shows the recommendation before the target, and hides it once the day is logged', async () => {
+    const w = await open()
+    expect(pills()).toEqual(['Recommended 1700', 'Target 1850'])
+    w.unmount(); useAppStore().refresh(); useAppStore().today = TODAY
     await open({ calories: 1240 })
-    expect(hint()).toBe('641 left of 1881')
+    expect(pills()).toEqual(['Target 1850'])
+  })
+
+  it('keeps the recommendation of a day logged ahead', async () => {
+    await open({}, { '2026-11-28': { calories: 2500 } }, '2026-11-28')
+    expect(pills()).toEqual(['Recommended 1700', 'Target 1850'])
+    expect(hint()!.trim()).toBe('650 owed.')
+  })
+
+  it('says what the recommendation would pay back, and on which day', async () => {
+    history = [OWING, PAID]
+    await open()
+    expect(hint()!.trim()).toBe('Recommended 1700, pays back 150 of Mon 16. Type 0 for a fasting day.')
+  })
+
+  it('shows what is spared, and what it pays back while typed', async () => {
+    history = [OWING, PAID]
+    await open()
+    await type('#kcal', '1450')
+    expect(hint()!.trim()).toBe('400 spared. Mon 16: 550 / 900 paid back.')
+    await type('#kcal', '1850')
+    expect(hint()!.trim()).toBe('On target.')
+  })
+
+  it('shows a day over target as owed, or paid back from spare calories', async () => {
+    await open()
     await type('#kcal', '2000')
-    expect(hint()).toBe('119 over 1881')
+    expect(hint()!.trim()).toBe('150 owed. Recommendations go down from tomorrow.')
+    history = []
+    document.body.innerHTML = ''; setActivePinia(createPinia())
+    await open({}, { '2026-11-23': { calories: 1350 } })
+    await type('#kcal', '2000')
+    expect(hint()!.trim()).toBe('150 over target, paid back from your spare calories.')
   })
 
-  it('shows what the rest of the week gets, as the server shares it', async () => {
-    await open({ calories: 1240 })
-    expect(document.body.textContent).toContain('Rest of the week: 2009 a day')   // (11286 - 1240) / 5
-    await type('#kcal', '2400')
-    expect(document.body.textContent).toContain('Rest of the week: 1777 a day')   // (11286 - 2400) / 5
-  })
-
-  it('gives the same rest of the week when an over-budget day is opened again', async () => {
-    // The server already planned the other days lower; the pool does not change.
-    const others = Object.fromEntries(['25', '26', '27', '28', '29'].map((d) => [`2026-11-${d}`, { planned: 1777 }]))
-    await open({ calories: 2400 }, others)
-    expect(document.body.textContent).toContain('Rest of the week: 1777 a day')
-    await type('#kcal', '1881')
-    expect(document.body.textContent).toContain('Rest of the week: 1881 a day')
-  })
-
-  it('the cheat day switch moves the budget, and what the other days get by the same amount', async () => {
-    await open({ calories: 1240 })
+  it('the cheat day switch moves the target and the recommendation to the TDEE', async () => {
+    await open()
     q('#cheat').click(); await flushPromises()
-    expect(hint()).toBe('1141 left of 2381')
-    expect(document.body.textContent).toContain('Rest of the week: 2109 a day')   // (11286 + 500 - 1240) / 5
-    await type('#kcal', '2381')
-    expect(document.body.textContent).toContain('Rest of the week: 1881 a day')
-    await type('#kcal', '2881')
-    expect(document.body.textContent).toContain('Rest of the week: 1781 a day')   // (11286 + 500 - 2881) / 5
+    expect(pills()).toEqual(['Recommended 2350', 'Target 2350'])
+    await type('#kcal', '2300')
+    expect(hint()).toContain('50 spared.')
   })
 
-  it('switching a saved cheat day off gives its extra back', async () => {
-    await open({ calories: 2300, isCheatDay: true, planned: 2381 })
-    expect(hint()).toBe('81 left of 2381')
-    q('#cheat').click(); await flushPromises()
-    expect(hint()).toBe('419 over 1881')
-  })
-
-  it('a future day that is logged is compared with its target, not with itself', async () => {
-    await open({}, { '2026-11-28': { calories: 2500, planned: 2500 } }, '2026-11-28')
-    expect(hint()).toBe('650 over 1850')
-  })
-
-  it('shows the week with its dates, what was eaten and what is planned', async () => {
-    await open({}, { '2026-11-23': { calories: 1689, status: 'under' } })
+  it('shows the week with its dates, gaps and what is owed, following what is typed', async () => {
+    await open({}, { '2026-11-23': { calories: 2350 } })
     const days = Array.from(document.body.querySelectorAll<HTMLElement>('.week .day'))
-    expect(days.map((d) => d.textContent!.trim())).toEqual(['Mon 231689', 'Tue 241881', 'Wed 251881', 'Thu 261881', 'Fri 271881', 'Sat 281881', 'Sun 291881'])
-    expect(days[0].classList.contains('plan')).toBe(false)
-    expect(days[2].classList.contains('plan')).toBe(true)
-    await type('#kcal', '2400')
-    expect(days[2].textContent).toContain('1777')
+    const read = (d: HTMLElement) => Array.from(d.querySelectorAll('span:not(.paid)')).map((x) => x.textContent).join(' ')
+    expect(days.map(read)).toEqual(['Mon 23 2350 500 owed', 'Tue 24 1700 rec.', 'Wed 25 1700 rec.', 'Thu 26 1700 rec.', 'Fri 27 1700 rec.', 'Sat 28 1700 rec.', 'Sun 29 1700 rec.'])
+    expect(days[0].classList.contains('rec')).toBe(false)
+    expect(days[2].classList.contains('rec')).toBe(true)
+    await type('#kcal', '1550')
+    expect(read(days[0])).toBe('Mon 23 2350 200 owed')
+    expect(read(days[1])).toBe('Tue 24 1550 −300')
+    expect(days[0].querySelector<HTMLElement>('.paid i')!.style.width).toBe('60%')
   })
 
   it('Remove turns into Undo and nothing is deleted before Save', async () => {

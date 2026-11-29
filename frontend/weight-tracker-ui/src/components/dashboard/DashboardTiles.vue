@@ -2,37 +2,21 @@
   <div class="grid">
     <!-- Today -->
     <Tile title="Today">
-      <template v-if="!s.budget" #sub><p class="tile-sub">No calorie target. Set one on the Goals page to see a daily budget.</p></template>
-      <template v-if="s.budget" #value>
-        <div class="big" :style="{ color: over ? OVER : undefined }">{{ kcal(Math.abs(s.budget.todayLeft ?? s.budget.todayBudget)) }} <span class="unit">{{ over ? 'kcal over' : 'kcal left' }}</span></div>
+      <template v-if="!s.day" #sub><p class="tile-sub">No calorie target. Set one on the Goals page to get a recommendation.</p></template>
+      <template v-if="today" #value>
+        <div class="big" :style="{ color: today.color }">{{ today.number }} <span class="unit" :class="{ long: overTarget }">{{ today.text }}</span></div>
       </template>
-      <template v-if="s.budget" #sub>
-        <div class="bar" role="img" :aria-label="`${pct}% of today's budget eaten`"><div :style="{ width: pct + '%', background: over ? OVER : UNDER }" /></div>
+      <template v-if="s.day" #sub>
+        <Meter :eaten="s.day.eaten" :recommended="s.day.recommended" :target="s.day.target" :paid-back="s.day.paidBack" :owed="s.day.owed" :show-target="overTarget" />
       </template>
-      <template v-if="s.budget">
-        <TileRow label="Eaten" :value="s.budget.eatenToday == null ? '–' : kcal(s.budget.eatenToday)" />
-        <TileRow>
-          <template #label><InfoTip label="Budget" text="What you can eat today to stay on target on average." /></template>
-          {{ kcal(s.budget.todayBudget) }}
-        </TileRow>
+      <template v-if="s.day">
+        <TileRow label="Eaten" :value="s.day.eaten == null ? '–' : kcal(s.day.eaten)" />
+        <TileRow label="Recommended" :value="kcal(s.day.recommended)" />
+        <TileRow v-if="overTarget" label="Target" :value="kcal(s.day.target)" />
       </template>
     </Tile>
 
-    <!-- Budget this week -->
-    <Tile title="Budget this week">
-      <template v-if="s.budget" #value><div class="big">{{ kcal(s.budget.perDay) }} <span class="unit">kcal a day</span></div></template>
-      <template #sub><p class="tile-sub">{{ !s.budget ? 'No calorie target' : s.budget.reachesTarget ? `Keeps your ${averageName} at ${kcal(s.calorieTarget)}` : `Too far over to average ${kcal(s.calorieTarget)} this week` }}</p></template>
-      <template v-if="s.budget">
-        <TileRow>
-          <template #label><InfoTip label="Average so far" text="Logged days this week. Today counts once it is logged." /></template>
-          <span :style="{ color: avgColor }">{{ kcal(s.budget.averageSoFar) }}</span>
-        </TileRow>
-        <TileRow>
-          <template #label><InfoTip label="Expected average" text="This week's average if you eat your budget every day." /></template>
-          {{ kcal(s.budget.expectedAverage) }}
-        </TileRow>
-      </template>
-    </Tile>
+    <OwedTile :paying-back="s.payingBack" />
 
     <!-- Weight -->
     <Tile title="Weight">
@@ -56,9 +40,9 @@
     <Tile>
       <template #title><InfoTip label="🔥 On Target Streak 🔥" text="The longest recent period that averages on target." /></template>
       <template #value>
-        <div class="big" :style="{ color: s.streak.days > 0 ? UNDER : undefined }">{{ s.streak.days }} <span class="unit">{{ s.streak.days === 1 ? 'day' : 'days' }} on target on average</span></div>
+        <div class="big" :style="{ color: s.streak.days > 0 ? UNDER : undefined }">{{ s.streak.days }} <span class="unit">{{ s.streak.days === 1 ? 'day' : 'days' }} your average reaches the target</span></div>
       </template>
-      <template #sub><p class="tile-sub">{{ s.streak.nextGap != null ? `−${s.streak.nextGap} kcal for a ${s.streak.days + 1}-day streak` : s.streak.days === 0 ? 'No streak yet' : '' }}</p></template>
+      <template #sub><p class="tile-sub" :class="{ blocked: s.streak.blockedBy }">{{ streakLine }}</p></template>
       <div v-for="r in s.streak.rows" :key="r.days" class="srow">
         <span class="muted">Last {{ r.days }} days</span>
         <strong class="r">{{ kcal(r.avgCalories) }}</strong>
@@ -78,7 +62,7 @@
           {{ toUnit(Math.abs(s.deficits.weekly.kg), unit).toFixed(2) }} {{ unit }} {{ s.deficits.weekly.kg >= 0 ? 'lost' : 'gained' }}
         </TileRow>
         <TileRow v-if="s.deficits.weekly.expectedKcal != null">
-          <template #label><InfoTip label="Expected by end of this week" text="If you eat your budget every day." /></template>
+          <template #label><InfoTip label="Expected by end of this week" text="If you eat what is recommended every day." /></template>
           {{ kcal(s.deficits.weekly.expectedKcal) }}
         </TileRow>
         <TileRow>
@@ -115,7 +99,9 @@ import { computed } from 'vue'
 import Tile from '../ui/Tile.vue'
 import TileRow from '../ui/TileRow.vue'
 import InfoTip from '../ui/InfoTip.vue'
-import { kcal, shortDate, signed, weight, weightChange } from '../../utils/format'
+import Meter from '../ui/Meter.vue'
+import OwedTile from './OwedTile.vue'
+import { dayLabel, kcal, shortDate, signed, weight, weightChange } from '../../utils/format'
 import { toUnit } from '../../utils/units'
 import type { DashboardStats, WeightUnit } from '../../types'
 
@@ -126,19 +112,26 @@ const o = computed(() => props.stats.deficits.overall)
 // The same emerald and red the previous dashboard used for good and bad values.
 const UNDER = '#10b981'
 const OVER = '#ef4444'
-const averageName = computed(() => (s.value.averagingWeeks === 1 ? 'week average' : `${s.value.averagingWeeks}-week average`))
+const overTarget = computed(() => (s.value.day?.eaten ?? 0) > (s.value.day?.target ?? 0))
 
-const over = computed(() => (s.value.budget?.todayLeft ?? 0) < 0)
-const pct = computed(() => {
-  const b = s.value.budget
-  if (!b || b.eatenToday == null) return 0
-  if (b.todayBudget <= 0) return b.eatenToday > 0 ? 100 : 0
-  return Math.min(100, Math.round((b.eatenToday / b.todayBudget) * 100))
+/** What is left of the recommendation, then how far over it. Over the target: what was eaten, with what that means. */
+const today = computed(() => {
+  const d = s.value.day
+  if (!d) return null
+  const eaten = d.eaten ?? 0
+  if (eaten > d.target) {
+    return d.owed
+      ? { number: eaten, text: `${d.owed} owed${d.paidBack ? `, ${d.paidBack} paid back` : ''}`, color: '#c70036' }
+      : { number: eaten, text: `${eaten - d.target} over target, paid back`, color: '#b45309' }
+  }
+  return eaten > d.recommended
+    ? { number: eaten - d.recommended, text: 'over recommended', color: '#1f2937' }
+    : { number: d.recommended - eaten, text: 'kcal left', color: UNDER }
 })
-const avgColor = computed(() => {
-  const b = s.value.budget
-  if (!b || b.averageSoFar == null || b.avgTargetSoFar == null) return undefined
-  return b.averageSoFar <= b.avgTargetSoFar ? UNDER : OVER
+const streakLine = computed(() => {
+  const k = s.value.streak
+  if (k.blockedBy) return `Blocked by ${dayLabel(k.blockedBy)}`
+  return k.nextGap != null ? `−${k.nextGap} kcal for a ${k.days + 1}-day streak` : k.days === 0 ? 'No streak yet' : ''
 })
 const paceColor = computed(() => {
   const g = s.value.goal
@@ -149,10 +142,12 @@ const paceColor = computed(() => {
 </script>
 
 <style scoped>
+.blocked { font-weight: 600; }
 /* Tiles are subgrids spanning five rows each, so row N lines up across a whole row of tiles. */
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); column-gap: 16px; row-gap: 0; margin-bottom: -16px; }
 .big { font-size: 28px; font-weight: 700; line-height: 1.1; }
 .unit { font-size: 14px; font-weight: 400; color: #4b5563; margin-left: 6px; }
+.unit.long { font-size: 13px; }
 .tile-sub { margin: 0; color: #4b5563; font-size: 14px; line-height: 1.3; }
 .muted { color: #4b5563; }
 .bar { height: 8px; background: #e5e7eb; border-radius: 4px; overflow: hidden; margin: 4px 0 6px; }

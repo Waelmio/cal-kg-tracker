@@ -84,7 +84,7 @@ public abstract class MigrationTestsBase
         Assert.Equal(TdeeSource.Manual, tdee.Source);
 
         var settings = await db.UserSettings.FindAsync(1);
-        Assert.Equal(2, settings!.AveragingWeeks);
+        Assert.Equal(1500, settings!.MinimumKcal);
     }
 
     private static Task Exec(AppDbContext db, string sql) => db.Database.ExecuteSqlRawAsync(sql);

@@ -73,7 +73,7 @@ public class LegacyImportTests
         await db.SaveChangesAsync();
 
         var export = await new DataService(db).ExportAsync();
-        Assert.Equal(2, export.Version);
+        Assert.Equal(3, export.Version);
 
         var roundTripped = JsonSerializer.Deserialize<ExportImportDto>(JsonSerializer.Serialize(export, Json), Json)!;
         using var db2 = CreateDb();
@@ -97,7 +97,7 @@ public class LegacyImportTests
         db.Goals.Add(new Goal { TargetWeightKg = 75, StartDate = new DateOnly(2026, 6, 1) });
         db.CalorieGoals.Add(new CalorieGoal { TargetCalories = 1900, EffectiveFrom = new DateOnly(2026, 6, 1) });
         db.TdeeEntries.Add(new TdeeEntry { Kcal = 2400, EffectiveFrom = new DateOnly(2026, 6, 1) });
-        db.UserSettings.Add(new UserSettings { Id = 1, HeightCm = 178, PreferredUnit = "lbs", AveragingWeeks = 4 });
+        db.UserSettings.Add(new UserSettings { Id = 1, HeightCm = 178, PreferredUnit = "lbs", MinimumKcal = 1300 });
         await db.SaveChangesAsync();
 
         await new DataService(db).ClearAsync();
@@ -107,7 +107,7 @@ public class LegacyImportTests
         Assert.Empty(await db.CalorieGoals.ToListAsync());
         Assert.Empty(await db.TdeeEntries.ToListAsync());
         var s = await db.UserSettings.SingleAsync();
-        Assert.Equal((null, "kg", 2), (s.HeightCm, s.PreferredUnit, s.AveragingWeeks));
+        Assert.Equal((null, "kg", 1500), (s.HeightCm, s.PreferredUnit, s.MinimumKcal));
     }
 
     [Fact]

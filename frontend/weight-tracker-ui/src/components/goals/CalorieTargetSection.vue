@@ -2,7 +2,7 @@
   <section class="panel" aria-labelledby="ct-h">
     <div>
       <h2 id="ct-h">Calorie target</h2>
-      <div v-if="current != null" class="big">{{ current }} <span class="by">kcal a day, {{ app.settings.averagingWeeks }}-week average</span></div>
+      <div v-if="current != null" class="big">{{ current }} <span class="by">kcal a day</span></div>
       <div v-else class="big"><span class="by">No calorie target</span></div>
     </div>
 

@@ -225,10 +225,10 @@ namespace WeightTracker.Api.Migrations.Postgres
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
 
-                    b.Property<int>("AveragingWeeks")
+                    b.Property<int?>("HeightCm")
                         .HasColumnType("integer");
 
-                    b.Property<int?>("HeightCm")
+                    b.Property<int>("MinimumKcal")
                         .HasColumnType("integer");
 
                     b.Property<string>("PreferredUnit")
@@ -243,7 +243,7 @@ namespace WeightTracker.Api.Migrations.Postgres
                         new
                         {
                             Id = 1,
-                            AveragingWeeks = 2,
+                            MinimumKcal = 1500,
                             PreferredUnit = "kg"
                         });
                 });

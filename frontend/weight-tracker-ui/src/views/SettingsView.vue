@@ -4,13 +4,9 @@
       <h1>Settings</h1>
 
       <section class="sec">
-        <h2>Calorie averaging window</h2>
-        <div class="muted">How many weeks you have to reach your target on average.</div>
-        <div class="five" role="group" aria-label="Averaging window">
-          <button v-for="n in 5" :key="n" type="button" :aria-pressed="form.averagingWeeks === n" @click="form.averagingWeeks = n">{{ n === 1 ? '1 week' : n + ' weeks' }}</button>
-        </div>
-        <div v-if="previewBudget != null" class="line"><span class="muted">Budget this week</span><strong>{{ previewBudget }} kcal a day</strong></div>
-        <div class="muted small">Changes your daily budget, planned days and which weeks show yellow. Averages and deficits stay the same.</div>
+        <h2><label for="minimum">Minimum calories for recommendations</label></h2>
+        <input id="minimum" v-model.number="form.minimumKcal" type="number" min="0" max="10000" step="50" inputmode="numeric" />
+        <div class="muted small">What you owe lowers the recommended calories, never below this.</div>
       </section>
 
       <section class="sec ruled">
@@ -73,17 +69,15 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { onMounted, reactive, ref } from 'vue'
 import Modal from '../components/ui/Modal.vue'
 import IntegrationsSection from '../components/settings/IntegrationsSection.vue'
 import { useAppStore } from '../stores/app'
 import { clearData, exportData, importData } from '../api/data'
-import * as statsApi from '../api/stats'
 import { localToday } from '../utils/dates'
 
 const app = useAppStore()
-const form = reactive({ heightCm: null as number | null, preferredUnit: 'kg' as 'kg' | 'lbs', averagingWeeks: 2 })
-const budgets = ref<{ weeks: number; perDay: number | null }[]>([])
+const form = reactive({ heightCm: null as number | null, preferredUnit: 'kg' as 'kg' | 'lbs', minimumKcal: 1500 as number | '' })
 const saving = ref(false)
 const saved = ref(false)
 const saveError = ref('')
@@ -96,24 +90,19 @@ const confirmClear = ref(false)
 const clearing = ref(false)
 const cleared = ref(false)
 
-const previewBudget = computed(() => budgets.value.find((b) => b.weeks === form.averagingWeeks)?.perDay ?? null)
-
 onMounted(async () => {
   if (!app.loaded) await app.loadSettings().catch(() => {})
   form.heightCm = app.settings.heightCm
   form.preferredUnit = app.settings.preferredUnit
-  form.averagingWeeks = app.settings.averagingWeeks
+  form.minimumKcal = app.settings.minimumKcal
 })
-
-// The preview follows whatever changes the budget: a save, an import, clearing the data.
-watch(() => app.version, async () => { budgets.value = await statsApi.getBudgetByWindow().catch(() => []) }, { immediate: true })
 
 async function save() {
   saving.value = true
   saved.value = false
   saveError.value = ''
   try {
-    await app.saveSettings({ heightCm: form.heightCm || null, preferredUnit: form.preferredUnit, averagingWeeks: form.averagingWeeks })
+    await app.saveSettings({ heightCm: form.heightCm || null, preferredUnit: form.preferredUnit, minimumKcal: form.minimumKcal === '' ? app.settings.minimumKcal : form.minimumKcal })
     saved.value = true
   } catch (e) {
     saveError.value = (e as Error).message
@@ -151,7 +140,7 @@ async function clearAll() {
     await app.loadSettings()
     form.heightCm = app.settings.heightCm
     form.preferredUnit = app.settings.preferredUnit
-    form.averagingWeeks = app.settings.averagingWeeks
+    form.minimumKcal = app.settings.minimumKcal
     app.refresh()
     cleared.value = true
   } catch (e) {
@@ -187,7 +176,7 @@ async function confirmImport() {
     await app.loadSettings()
     form.heightCm = app.settings.heightCm
     form.preferredUnit = app.settings.preferredUnit
-    form.averagingWeeks = app.settings.averagingWeeks
+    form.minimumKcal = app.settings.minimumKcal
     app.refresh()
     imported.value = true
   } catch (e) {
@@ -208,10 +197,8 @@ h2 { margin: 0; font-size: 16px; font-weight: 600; }
 .muted { color: #4b5563; }
 .small { font-size: 14px; }
 .sec > .muted:first-of-type { color: #374151; }
-.five { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
-.five button, .units button { min-height: 48px; border-radius: 8px; border: 1px solid #9ca3af; background: #fff; color: #374151; font: inherit; font-weight: 600; }
-.five button[aria-pressed='true'], .units button[aria-pressed='true'] { background: #0369a1; border-color: #0369a1; color: #fff; }
-.line { display: flex; justify-content: space-between; gap: 12px; }
+.units button { min-height: 48px; border-radius: 8px; border: 1px solid #9ca3af; background: #fff; color: #374151; font: inherit; font-weight: 600; }
+.units button[aria-pressed='true'] { background: #0369a1; border-color: #0369a1; color: #fff; }
 .two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .f { display: flex; flex-direction: column; gap: 6px; }
 label, .b { font-weight: 600; }
@@ -234,5 +221,5 @@ input[type='number'] { box-sizing: border-box; width: 100%; height: 48px; border
 .error { margin: 0; color: #a50036; background: #ffe4e6; padding: 10px 12px; border-radius: 8px; }
 .ok { margin: 0; color: #006045; }
 button:focus-visible, input:focus-visible { outline: 2px solid #0284c7; outline-offset: 2px; }
-@media (max-width: 639px) { .card { padding: 16px; } .two { grid-template-columns: 1fr; } .five { grid-template-columns: repeat(auto-fit, minmax(72px, 1fr)); } }
+@media (max-width: 639px) { .card { padding: 16px; } .two { grid-template-columns: 1fr; } }
 </style>

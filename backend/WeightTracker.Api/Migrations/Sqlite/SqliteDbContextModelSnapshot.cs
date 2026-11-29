@@ -214,10 +214,10 @@ namespace WeightTracker.Api.Migrations.Sqlite
                         .ValueGeneratedOnAdd()
                         .HasColumnType("INTEGER");
 
-                    b.Property<int>("AveragingWeeks")
+                    b.Property<int?>("HeightCm")
                         .HasColumnType("INTEGER");
 
-                    b.Property<int?>("HeightCm")
+                    b.Property<int>("MinimumKcal")
                         .HasColumnType("INTEGER");
 
                     b.Property<string>("PreferredUnit")
@@ -232,7 +232,7 @@ namespace WeightTracker.Api.Migrations.Sqlite
                         new
                         {
                             Id = 1,
-                            AveragingWeeks = 2,
+                            MinimumKcal = 1500,
                             PreferredUnit = "kg"
                         });
                 });

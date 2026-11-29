@@ -1,0 +1,8 @@
+/* Shared by the day and week hover cards. */
+.cl { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.ct { font-size: 14px; font-weight: 700; }
+.ctag { color: #475569; }
+.cbig { font-size: 20px; font-weight: 700; }
+.cfoot { font-size: 12px; color: #6b7280; border-top: 1px solid #f3f4f6; padding-top: 6px; }
+.cev { border-radius: 6px; padding: 5px 8px; font-size: 12.5px; background: #f1f5f9; border-left: 4px solid; }
+.cnote { font-style: italic; overflow-wrap: anywhere; }

@@ -51,7 +51,7 @@
           <tbody>
             <tr v-for="d in w.days" :key="d.date">
               <td class="day">{{ dayName(d.date) }}<span v-if="remark(d)" class="under">{{ remark(d) }}</span></td>
-              <td><span v-if="d.calories != null" class="chip" :style="chipStyle(d)">{{ d.calories }}</span><span v-else-if="d.planned != null" class="plan">plan {{ d.planned }}</span><span v-else class="plan">{{ d.date < app.today ? 'no log' : '' }}</span></td>
+              <td><span v-if="d.calories != null" class="chip" :style="chipStyle(d)">{{ d.calories }}</span><span v-else-if="d.recommended != null" class="plan">rec. {{ d.recommended }}</span><span v-else class="plan">{{ d.date < app.today ? 'no log' : '' }}</span></td>
               <td class="gray wide">{{ d.calories != null && d.target != null ? (d.calories <= d.target ? `${d.target - d.calories} under` : `${d.calories - d.target} over`) : '' }}</td>
               <td>{{ d.weightKg == null ? '' : weight(d.weightKg, app.unit) + ' ' + app.unit }}</td>
               <td class="gray wide">{{ remark(d) }}</td>

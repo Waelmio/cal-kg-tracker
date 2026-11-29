@@ -18,10 +18,10 @@ public class SettingsService(AppDbContext db) : ISettingsService
         }
         s.HeightCm = dto.HeightCm;
         s.PreferredUnit = dto.PreferredUnit;
-        if (dto.AveragingWeeks is { } weeks) s.AveragingWeeks = weeks;
+        if (dto.MinimumKcal is { } minimum) s.MinimumKcal = minimum;
         await db.SaveChangesAsync();
         return ToDto(s);
     }
 
-    private static UserSettingsDto ToDto(UserSettings s) => new(s.HeightCm, s.PreferredUnit, s.AveragingWeeks);
+    private static UserSettingsDto ToDto(UserSettings s) => new(s.HeightCm, s.PreferredUnit, s.MinimumKcal);
 }

@@ -48,6 +48,6 @@ public class AppDbContext(DbContextOptions options) : DbContext(options)
         });
 
         modelBuilder.Entity<UserSettings>()
-            .HasData(new UserSettings { Id = 1, PreferredUnit = "kg", HeightCm = null, AveragingWeeks = 2 });
+            .HasData(new UserSettings { Id = 1, PreferredUnit = "kg", HeightCm = null, MinimumKcal = Models.UserSettings.DefaultMinimumKcal });
     }
 }

@@ -4,7 +4,7 @@ using WeightTracker.Api.Stats;
 
 namespace WeightTracker.UTest;
 
-/// <summary>Loads Fixtures/fixture.json (PLAN.md 3.11): synthetic data, 1 June to 24 Nov 2026, today = 2026-11-24.</summary>
+/// <summary>Loads Fixtures/fixture.json (redesign PLAN.md 3.11): synthetic data, 1 June to 24 Nov 2026, today = 2026-11-24.</summary>
 public static class FixtureLoader
 {
     public static readonly DateOnly Today = new(2026, 11, 24);
@@ -16,7 +16,7 @@ public static class FixtureLoader
         return JsonSerializer.Deserialize<ExportImportDto>(File.ReadAllText(path), options)!;
     }
 
-    public static StatsData Stats(int window = 2, Action<Dictionary<DateOnly, DayData>>? edit = null)
+    public static StatsData Stats(Action<Dictionary<DateOnly, DayData>>? edit = null)
     {
         var f = Export();
         var days = f.DailyLogs.ToDictionary(
@@ -29,15 +29,14 @@ public static class FixtureLoader
         return new StatsData
         {
             Today = Today,
-            Window = window,
             Days = days,
             Targets = f.CalorieGoals.OrderBy(g => g.CreatedAt)
                 .Select(g => (DateOnly.FromDateTime(g.CreatedAt.UtcDateTime), g.TargetCalories)).ToList(),
             Tdees = [(first, f.Settings.TdeeKcal!.Value)],
             Goal = new GoalSpan(goal.StartDate, goal.TargetDate),
+            Goals = [new GoalDates(goal.StartDate, null)],
         };
     }
 
-    public static StatsCalculator Calc(int window = 2, Action<Dictionary<DateOnly, DayData>>? edit = null) =>
-        new(Stats(window, edit));
+    public static StatsCalculator Calc(Action<Dictionary<DateOnly, DayData>>? edit = null) => new(Stats(edit));
 }

@@ -10,11 +10,13 @@
       <Tile v-for="i in 6" :key="i" loading />
     </div>
 
-    <CalendarMonth @month-summary="summaryMonth = $event" />
-    <AverageChart @month-summary="summaryMonth = $event" />
+    <CalendarMonth @month-summary="openMonth" @week-summary="openWeek" />
+    <AverageChart @month-summary="openMonth" @week-summary="openWeek" />
     <GoalCard v-if="data" :goal="data.goal" :unit="app.unit" :today="app.today" :series="data.weightSeries" />
 
-    <MonthSummaryModal v-if="summaryMonth" :month="summaryMonth" @close="summaryMonth = null" @change="summaryMonth = $event" />
+    <!-- One summary at a time; each leads to the other. -->
+    <MonthSummaryModal v-if="summary?.kind === 'month'" :month="summary.key" @close="summary = null" @change="openMonth" @week="openWeek" />
+    <WeekSummaryModal v-else-if="summary" :monday="summary.key" @close="summary = null" @change="openWeek" @month="openMonth" />
   </main>
 </template>
 
@@ -25,7 +27,8 @@ import Tile from '../components/ui/Tile.vue'
 import DashboardTiles from '../components/dashboard/DashboardTiles.vue'
 import CalendarMonth from '../components/dashboard/CalendarMonth.vue'
 import AverageChart from '../components/dashboard/AverageChart.vue'
-import MonthSummaryModal from '../components/dashboard/MonthSummaryModal.vue'
+import MonthSummaryModal from '../components/summary/MonthSummaryModal.vue'
+import WeekSummaryModal from '../components/summary/WeekSummaryModal.vue'
 import GoalCard from '../components/goals/GoalCard.vue'
 import { useAppStore } from '../stores/app'
 import { useAsyncData } from '../composables/useAsyncData'
@@ -33,7 +36,9 @@ import * as statsApi from '../api/stats'
 import { longDate } from '../utils/format'
 
 const app = useAppStore()
-const summaryMonth = ref<string | null>(null)
+const summary = ref<{ kind: 'month' | 'week'; key: string } | null>(null)
+const openMonth = (month: string) => { summary.value = { kind: 'month', key: month } }
+const openWeek = (monday: string) => { summary.value = { kind: 'week', key: monday } }
 const { data, loading, error, reload } = useAsyncData(() => statsApi.getDashboard())
 </script>
 

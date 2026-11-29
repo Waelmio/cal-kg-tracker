@@ -17,7 +17,7 @@ public static class DbFixture
         {
             settings.HeightCm = null;
             settings.PreferredUnit = "kg";
-            settings.AveragingWeeks = 2;
+            settings.MinimumKcal = 1500;
         }
 
         await db.SaveChangesAsync();
